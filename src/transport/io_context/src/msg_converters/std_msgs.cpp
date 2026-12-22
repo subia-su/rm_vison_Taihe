@@ -1,0 +1,215 @@
+// Copyright 2021 LeoDrive.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Developed by LeoDrive, 2021
+
+#include "msg_converters/std_msgs.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+
+#include "asio.hpp"
+
+namespace drivers
+{
+namespace common
+{
+
+/*
+ * ROS2 Message to Raw Buffer Converters
+ * std_msgs::msg::Int variant
+ */
+void from_msg(
+  const std_msgs::msg::Int8::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::Int16::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::Int32::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::Int64::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+/*
+ * ROS2 Message to Raw Buffer Converters
+ * std_msgs::msg::UInt variant
+ */
+void from_msg(
+  const std_msgs::msg::UInt8::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::UInt16::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::UInt32::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::UInt64::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+/*
+ * ROS2 Message to Raw Buffer Converters
+ * std_msgs::msg::Float variant
+ */
+void from_msg(
+  const std_msgs::msg::Float32::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+void from_msg(
+  const std_msgs::msg::Float64::SharedPtr & in,
+  std::vector<uint8_t> & out)
+{
+  out.resize(sizeof(in->data));
+  std::memcpy(&out[0], &in->data, sizeof(in->data));
+}
+
+/*
+ * Raw Buffer to ROS2 Message Converters
+ * std_msgs::msg::Int variant
+ */
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::Int8 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for Int8");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::Int16 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for Int16");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::Int32 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for Int32");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::Int64 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for Int64");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+/*
+ * Raw Buffer to ROS2 Message Converters
+ * std_msgs::msg::UInt variant
+ */
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::UInt8 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for UInt8");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::UInt16 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for UInt16");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::UInt32 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for UInt32");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::UInt64 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for UInt64");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+/*
+ * Raw Buffer to ROS2 Message Converters
+ * std_msgs::msg::Float variant
+ */
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::Float32 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for Float32");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+void to_msg(const std::vector<uint8_t> & in, std_msgs::msg::Float64 & out)
+{
+  if (in.size() < sizeof(out.data)) {
+    throw std::invalid_argument("Input buffer is too small for Float64");
+  }
+  std::memcpy(&out.data, in.data(), sizeof(out.data));
+}
+
+}  // namespace common
+}  // namespace drivers

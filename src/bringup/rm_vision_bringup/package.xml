@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>rm_vision_bringup</name>
+  <version>0.0.0</version>
+  <description>Launch files and shared runtime parameters for the RM vision pipeline.</description>
+  <maintainer email="chen.junn@outlook.com">chenjun</maintainer>
+  <license>TODO: License declaration</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>armor_detector</exec_depend>
+  <exec_depend>armor_tracker</exec_depend>
+  <exec_depend>hik_camera</exec_depend>
+  <exec_depend>rm_gimbal_description</exec_depend>
+  <exec_depend>rm_serial_driver</exec_depend>
+  <exec_depend>yolo26_dnn_detector</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -1,0 +1,23 @@
+# ROS2 build artifacts
+build/
+install/
+log/
+.ros/
+logs/
+dist/
+.vscode/
+.idea/
+
+# Imported training data and experiment environments
+datasets/yolo26_obb/images/
+datasets/yolo26_obb/labels/
+experiments/yolo26_onnx_cpu/.venv/
+experiments/yolo26_onnx_cpu/samples/*.jpg
+
+# Python
+__pycache__/
+*.pyc
+.venv
+
+# Runtime-generated vendor caches
+$(ALLUSERSPROFILE)/

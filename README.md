@@ -1,2 +1,161 @@
-# rm_vison_Taihe
-huat太和机甲战队视觉项目
+# RM Vision · 太和机甲战队视觉系统
+
+RM Vision 是一个 ROS 2 Humble 工作区，用于 RoboMaster 装甲板识别、三维位姿估计、目标跟踪和云台轨迹规划。工作区包含 15 个 ROS 包，提供传统视觉和 YOLO26 两条检测路径。两者共用检测消息、跟踪器和串口接口。
+
+> **当前验证边界**　伪串口测试中，节点已报告 `feedback_transport_stale`，仍有 A6 帧携带 `valid=1`。当前版本应保持离线验证，暂停实车闭环测试。下文的构建与回归命令不连接真实串口。
+
+[环境](#环境) · [快速验证](#快速验证) · [完整构建](#完整构建) · [数据流](#数据流) · [无硬件运行](#无硬件运行) · [重构与回归](#重构与回归)
+
+## 环境
+
+推荐在 Ubuntu 22.04 x86_64 上使用 Bash，从工作区根目录执行以下命令。首次构建请打开新终端，避免加载其他工作区的 `install/setup.bash`。
+
+| 范围 | 依赖 |
+| --- | --- |
+| 通信与主机测试 | ROS 2 Humble、GCC/G++、CMake、colcon、Python 3、Asio、Eigen。控制包使用 C++17 |
+| 检测与跟踪 | ROS 图像消息、TF2、OpenCV、相机标定数据 |
+| YOLO26 CPU | OpenVINO 2026.4.1、独立安装的 OpenCV 4.12、[模型资源包](src/models/rm_vision_models/) |
+| 硬件采集 | 海康相机及匹配架构的 SDK。无硬件入口可跳过设备连接 |
+
+已安装 ROS 2 Humble 后，准备基础工具。首次使用 rosdep 时先执行一次 `sudo rosdep init`。
+
+```bash
+source /opt/ros/humble/setup.bash
+sudo apt update
+sudo apt install -y build-essential cmake git curl libasio-dev libeigen3-dev \
+  python3-colcon-common-extensions python3-rosdep python3-yaml
+rosdep update
+```
+
+## 快速验证
+
+只检查接口、串口与规划模块时，可以跳过相机和推理环境。先检查包依赖方向，再运行独立的主机协议测试。结果写入临时目录，避免覆盖仓库里的验证记录。
+
+```bash
+source /opt/ros/humble/setup.bash
+python3 tools/check_architecture.py
+results_dir="$(mktemp -d)"
+python3 tools/test_world_contract.py --result "$results_dir/world-contract.json"
+```
+
+编译串口节点及其工作区依赖，并运行协议相关的两项 CTest。
+
+```bash
+rosdep install --from-paths src/transport src/interfaces/auto_aim_interfaces \
+  src/control/rm_serial_driver --ignore-src --rosdistro humble -y
+colcon build --base-paths src --packages-up-to rm_serial_driver \
+  --cmake-args -DBUILD_TESTING=ON
+ctest --test-dir build/rm_serial_driver --output-on-failure --no-tests=error \
+  -R '^(serial_packet_stream_test|world_trajectory_contract_test)$'
+```
+
+有配套 MCU 源码时，可给 [协议测试脚本](tools/test_world_contract.py) 增加 `--firmware PATH`，其中 `PATH` 指向包含 `MDK-ARM/infantry.uvprojx` 的工程根目录。该项在主机上链接固件解析器，不会烧录设备。
+
+## 完整构建
+
+构建整个工作区时，colcon 会编译 YOLO26 包，即使运行时选择传统检测器也需要满足其编译依赖。以下两个安装脚本会联网下载依赖，适用于上述 x86_64 环境。已有匹配安装时可跳过这两个脚本。
+
+```bash
+source /opt/ros/humble/setup.bash
+rosdep install --from-paths src --ignore-src --rosdistro humble -y
+bash tools/install_openvino.sh
+bash tools/build_opencv_dnn.sh
+source tools/setup_local.sh
+colcon build --base-paths src --parallel-workers 2 --cmake-args -DBUILD_TESTING=ON
+source install/setup.bash
+```
+
+[环境脚本](tools/setup_local.sh) 从工作区的上一级目录读取 `.deps/openvino-2026.4.1` 和 `.deps/opencv-4.12-openvino`。若 CMake 找不到 OpenCV，请检查 `$RM_VISION_OPENCV_DNN_DIR/lib/cmake/opencv4/OpenCVConfig.cmake`。该包的 [CMake 配置](src/perception/yolo26_dnn_detector/CMakeLists.txt) 只搜索指定目录。
+
+## 数据流
+
+```mermaid
+flowchart LR
+    I["图像与标定"] --> D["传统检测器或 YOLO26"]
+    D -->|/detector/armors| T["坐标变换与目标估计"]
+    D -->|/detector/armors| G["检测有效性检查"]
+    T -->|/tracker/target| P["参考生成与 MPC"]
+    G --> P
+    P -->|A6| M["MCU"]
+    M -->|5A / 5B| S["串口接收"]
+    S -->|5A 姿态 TF| T
+    S --> F["反馈状态与诊断"]
+```
+
+串口节点同时订阅检测和跟踪消息。只发布 `Target` 无法覆盖完整的数据链路。跟踪器还需要图像采集时刻可用的坐标变换。
+
+| 话题 | ROS 消息类型 | 作用 |
+| --- | --- | --- |
+| `/image_raw` | `sensor_msgs/msg/Image` | 输入图像 |
+| `/camera_info` | `sensor_msgs/msg/CameraInfo` | 相机内参与畸变参数 |
+| `/detector/armors` | [Armors](src/interfaces/auto_aim_interfaces/msg/Armors.msg) | 每帧的[装甲板位姿与质量信息](src/interfaces/auto_aim_interfaces/msg/Armor.msg) |
+| `/tracker/target` | [Target](src/interfaces/auto_aim_interfaces/msg/Target.msg) | 目标状态、跟踪标记、观测接受标记与质量 |
+| `/serial_driver/planner_status` | `std_msgs/msg/String` | 规划结果或拒绝原因 |
+| `/serial_driver/mpc_frame` | `std_msgs/msg/String` | 启用 `diagnostics.mpc_frame` 后输出的单帧 JSON 诊断 |
+
+### 坐标与串口约定
+
+跟踪器默认将观测变换到 `odom`。串口节点根据 5A 姿态发布 `odom → gimbal_link`，相机安装关系由 [URDF](src/description/rm_gimbal_description/urdf/) 和 [启动参数](src/bringup/rm_vision_bringup/config/launch_params.yaml) 描述。
+
+| 帧头 | 方向 | 长度 | 内容 |
+| --- | --- | ---: | --- |
+| `0x5A` | MCU → 主机 | 16 字节 | 姿态、状态标志及辅助信息 |
+| `0x5B` | MCU → 主机 | 22 字节 | 扩展姿态、角速度、序号与 MCU 时间 |
+| `0xA6` | 主机 → MCU | 38 字节 | 有效标记、序号、时间信息及双轴角度、速度、加速度 |
+
+A6 的 Pitch 与 5A 共用世界水平角约定，角度单位为弧度。DM 机械限位由 MCU 处理。A6 固定 `ttl_ms=40`，该字段约束单帧有效期，无法替代对输入反馈新鲜度的检查。修改接口前请核对[接收帧](src/control/rm_serial_driver/include/rm_serial_driver/protocol/packet.hpp)、[发送帧](src/control/rm_serial_driver/include/rm_serial_driver/protocol/trajectory_packet.hpp)与[世界角契约](src/control/rm_serial_driver/include/rm_serial_driver/protocol/world_trajectory_contract.hpp)。
+
+## 无硬件运行
+
+完成全量构建后，可在独立 ROS 域中启动传统检测器、跟踪器和机器人状态发布器。请选择本机未使用的域，回放端也应使用同一组环境变量。
+
+```bash
+source tools/setup_local.sh
+export ROS_LOCALHOST_ONLY=1
+export ROS_DOMAIN_ID=117
+ros2 launch rm_vision_bringup no_hardware.launch.py
+```
+
+[无硬件入口](src/bringup/rm_vision_bringup/launch/no_hardware.launch.py) 不启动相机、串口或数据源。若没有录包回放，节点会等待输入。回放时检查图像、相机信息和时间对应的 TF 是否齐全，尤其是通常由串口节点提供的动态姿态。
+
+| 启动文件 | 检测路径 | 启动相机和串口 |
+| --- | --- | --- |
+| [no_hardware.launch.py](src/bringup/rm_vision_bringup/launch/no_hardware.launch.py) | `armor_detector` | 否 |
+| [vision_bringup.launch.py](src/bringup/rm_vision_bringup/launch/vision_bringup.launch.py) | `armor_detector` | 是 |
+| [yolo26_cpu_bringup.launch.py](src/bringup/rm_vision_bringup/launch/yolo26_cpu_bringup.launch.py) | `yolo26_dnn_detector` | 是 |
+
+[节点参数](src/bringup/rm_vision_bringup/config/node_params.yaml) 当前选择 `openvino_int8` 和 `tracker.use_core_estimator: true`。硬件入口按 [camera_profile](src/bringup/rm_vision_bringup/config/camera_profiles/) 覆盖相机基础参数。排查位姿偏差时，先核对实际分辨率、裁剪位置和标定文件是否匹配。
+
+## 重构与回归
+
+| 改动范围 | 代码入口 | 优先检查 |
+| --- | --- | --- |
+| 消息与模型 | [interfaces](src/interfaces/) · [models](src/models/) | 字段语义、模型安装路径、类别表 |
+| 采集与检测 | [perception](src/perception/) | 图像格式、预处理、PnP 位姿与质量字段 |
+| 跟踪与估计 | [armor_tracker](src/tracking/armor_tracker/) · [rm_auto_aim_core](src/tracking/rm_auto_aim_core/README.md) | TF 时间、状态初始化、观测拒绝与重建 |
+| 规划与通信 | [control](src/control/rm_serial_driver/) · [transport](src/transport/) | 反馈失效、撤销帧、分包、短写与退出行为 |
+| 节点装配 | [bringup](src/bringup/rm_vision_bringup/) · [description](src/description/) | 参数覆盖顺序、节点名称、坐标树 |
+
+建议将纯算法测试与 ROS 节点集成测试分开。全量构建后可分别执行以下回归。
+
+```bash
+ctest --test-dir build/yolo26_dnn_detector --output-on-failure --no-tests=error \
+  -R '^(test_pnp_filter|test_dnn_preprocess|test_image_validation)$'
+ctest --test-dir build/armor_tracker --output-on-failure --no-tests=error \
+  -R '^(test_measurement_noise|test_confidence_ekf|test_tracker_initialization)$'
+ctest --test-dir build/rm_serial_driver --output-on-failure --no-tests=error
+```
+
+### 已知验证缺口
+
+串口包的完整 CTest 包含功能测试和代码规范检查。本次重构前的基线为 18/20，失败项是 `cpplint` 和 `clang_format`。
+
+- [伪串口测试](tools/test_reference_ros_pty.py) 尚未提供当前检测门控需要的完整输入。基线场景可能收不到有效帧，后续断流恢复场景也会被跳过。
+- [串口节点](src/control/rm_serial_driver/src/ros/rm_serial_driver.cpp) 当前调用 `mpc_->solve(reference)`，诊断中将 `reference_progression` 设为 `false`。历史文档中的参考推进模式不能作为当前运行依据。
+- 伪串口断流时曾出现反馈过期后继续发送有效帧，以及退出超时。回归时应核对实际串口字节和进程退出码，单独记录主机测试、ROS 2 构建与硬件验收结果。
+
+更多资料见[架构与依赖规则](docs/architecture.md)、[版本记录](VERSION.md)和[变更日志](CHANGELOG.md)。现有文档版本为 `v2026.11.30-internal.1`。
+
+## 许可证与第三方资源
+
+当前工作区未提供统一的根目录许可证，部分包的 `package.xml` 仍有待补全的许可声明。复用或分发前请分别核对各包、[TinyMPC](third_party/TinyMPC/)、模型权重、标定数据和相机 SDK 的授权范围。

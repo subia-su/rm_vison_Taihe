@@ -1,0 +1,156 @@
+/camera_node:
+  ros__parameters:
+    camera_info_url: package://rm_vision_bringup/config/camera_info.yaml
+    exposure_time: 10000
+    gain: 12.0
+    frame_rate: 46.0
+    width: 960
+    height: 640
+    sensor_width: 1440
+    sensor_height: 1080
+    # -1 表示在当前传感器范围内自动居中
+    offset_x: -1
+    offset_y: -1
+
+/serial_driver:
+  ros__parameters:
+    timestamp_offset: 0.006
+    device_name: /dev/ttyACM0
+    baud_rate: 115200
+    flow_control: none
+    parity: none
+    stop_bits: "1"
+    # Upper-level MPC and A6 trajectory packet settings.
+    # Use line_of_sight for non-firing tracking tests; the normal default is unchanged.
+    aim.reference_mode: ballistic
+    mpc.planning_period_ms: 10.0
+    mpc.horizon: 100
+    mpc.dt: 0.01
+    mpc.yaw_speed_limit: 5.0
+    mpc.pitch_speed_limit: 0.6
+    mpc.yaw_acc_limit: 20.0
+    mpc.pitch_acc_limit: 8.0
+    # World/horizontal Pitch; physical DM limits remain on the MCU.
+    trajectory.pitch_frame: world
+    trajectory.world_pitch_min: -1.5707963267948966
+    trajectory.world_pitch_max: 1.5707963267948966
+    aim.target_timeout_ms: 50.0
+    aim.detection_freshness_timeout_ms: 60.0
+    aim.detection_max_image_radius_px: 300.0
+    aim.detection_min_pnp_quality: 0.10
+    aim.reacquire_required_frames: 3
+    aim.target_yaw_reversal_window_ms: 500.0
+    aim.target_yaw_unstable_hold_ms: 300.0
+    aim.target_yaw_max_reversals: 2
+    aim.target_holdover_ms: 250
+    aim.target_stable_yaw_filter_time_constant_s: 0.10
+    aim.target_stable_yaw_rate_threshold_rad_s: 0.50
+    aim.target_moving_yaw_filter_time_constant_s: 0.03
+    aim.target_moving_yaw_innovation_limit_rad: 0.20
+    aim.target_max_vertical_speed_mps: 0.35
+    aim.target_height_hold_timeout_s: 1.0
+    aim.target_height_filter_time_constant_s: 0.12
+    aim.target_height_median_window: 7
+    aim.target_max_planar_speed_mps: 2.0
+    aim.target_planar_hold_timeout_s: 1.0
+    aim.target_planar_filter_time_constant_s: 0.10
+    aim.target_planar_deadband_m: 0.003
+    aim.target_planar_median_window: 5
+    aim.reference_yaw_filter_time_constant_s: 0.06
+    aim.reference_pitch_filter_time_constant_s: 0.06
+    aim.reference_yaw_deadband_rad: 0.0015
+    aim.reference_pitch_deadband_rad: 0.0008
+    aim.reference_hold_timeout_s: 0.5
+    mpc.angle_weight: 30.0
+    mpc.speed_weight: 0.8
+    mpc.acceleration_weight: 0.04
+    mpc.jerk_weight: 0.2
+    aim.bullet_speed: 25.0
+    # Measured plan-to-gimbal phase lag is ~150 ms; compensate the dominant
+    # servo/transport delay without adding it to the feedback controller gains.
+    aim.system_delay: 0.12
+    aim.gravity: 9.80665
+    trajectory.ttl_ms: 40
+    trajectory.transport_age_ms: 2
+
+/armor_detector:
+  ros__parameters:
+    # Enable image diagnostics only while tuning the detector.
+    debug: false
+
+    # true: 使用 YOLOv8-OBB(TensorRT)；false: 使用传统 CV 检测器
+    # 当前工作机没有 CUDA/TensorRT，默认使用传统 CV；Jetson 上可改回 true。
+    use_yolo: false
+    yolo.conf_threshold: 0.15
+    yolo.nms_threshold: 0.5
+    # 3V3: 只识别哨兵(guard) + 步兵(1~5)；留空 [] 则识别全部 18 类
+    yolo.target_numbers: ["guard", "1", "2", "3", "4", "5"]
+
+    # OpenCV DNN CPU 可选后端；由 yolo26_cpu_bringup.launch.py 使用
+    dnn.backend: openvino_int8
+    dnn.conf_threshold: 0.35
+    dnn.nms_threshold: 0.5
+    dnn.threads: 6
+
+    # PnP geometry, solver ambiguity, and pose-uncertainty quality
+    filter.max_reprojection_error_px: 5.0
+    filter.min_box_aspect: 1.2
+    filter.max_box_aspect: 12.0
+    filter.min_depth_m: 0.05
+    filter.max_depth_m: 12.0
+    filter.min_projected_short_edge_px: 2.0
+    filter.min_quality: 0.01
+    filter.reprojection_sigma_px: 1.5
+    filter.good_short_edge_px: 12.0
+    filter.good_incidence_cos: 0.15
+    filter.ambiguous_rotation_rad: 0.35
+    filter.ambiguity_quality_floor: 0.35
+    filter.aspect_outlier_quality_scale: 0.35
+    filter.continuity_window_seconds: 0.25
+    # OBB aspect can change substantially under perspective. Keep the pose
+    # available for diagnostics but heavily down-weight near-square outliers.
+    filter.reject_invalid_aspect: false
+
+    detect_color: 0
+    binary_thres: 30
+
+    light.min_ratio: 0.1
+    armor.min_light_ratio: 0.8
+
+    classifier_threshold: 0.8
+    ignore_classes: ["negative"]
+
+/armor_tracker:
+  ros__parameters:
+    target_frame: odom
+    max_armor_distance: 10.0
+
+    ekf:
+      sigma2_q_xyz: 0.05
+      sigma2_q_yaw: 5.0
+      sigma2_q_r: 80.0
+
+      r_xyz_factor: 4e-4
+      r_yaw: 5e-3
+      confidence_reference: 0.7
+      confidence_r_min_scale: 0.25
+      confidence_r_max_scale: 4.0
+
+    tracker:
+      use_core_estimator: true
+      max_match_distance: 0.5
+      max_match_yaw_diff: 0.8
+      # A target jump reinitializes the EKF, so require a longer, high-quality
+      # sequence than an ordinary measurement update.
+      pending_confirmations: 4
+      pending_max_age_seconds: 0.25
+      min_pnp_quality: 0.12
+      jump_min_pnp_quality: 0.45
+      armor_switch_score_margin: 0.25
+      armor_switch_confirmations: 2
+      pnp_position_std_reference_m: 0.10
+      pnp_yaw_std_reference_rad: 0.10
+      max_z_innovation_m: 0.12
+
+      tracking_thres: 5
+      lost_time_thres: 1.0

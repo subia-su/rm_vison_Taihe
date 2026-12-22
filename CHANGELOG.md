@@ -1,0 +1,76 @@
+# 更新记录
+
+本项目仅限战队内部流通。版本号规则和发布范围见 [VERSION.md](VERSION.md)。
+
+## 未发布
+
+### 项目结构与模块边界
+
+- 将 ROS 包按 `interfaces`、`models`、`perception`、`tracking`、`control`、`transport`、`description`、`bringup` 分层。
+- 新增纯资源包 `rm_vision_models`，消除 `yolo26_dnn_detector` 通过 `armor_detector` 安装目录读取模型的隐藏依赖。
+- 将串口控制包内部拆分为 `aiming`、`feedback`、`gating`、`mpc`、`protocol`、`diagnostics`、`ros`。
+- 将 YOLO26 推理、PnP 几何和 ROS 节点，以及跟踪估计与 ROS/TF 适配分别归入子目录。
+- 删除仅被自身测试引用、未进入运行链路的 `rm_auto_aim_ros_adapter` 和纯元包 `rm_auto_aim`。
+- 将 TinyMPC 最小运行依赖纳入 `third_party/TinyMPC`，不再依赖仓库外的 `vendor/` 目录。
+- 新增 `tools/check_architecture.py` 和 [项目架构](docs/architecture.md)，持续检查分层依赖和资源声明。
+- 新增 `BUILD_AND_RUN.md`，统一记录 Debug 构建、启动、测试和日志归档指令。
+- 新增 `tools/run_logged.sh`：每次运行创建独立时间戳目录，汇总控制台、ROS 日志和结果，并自动生成 `.tar.gz` 日志包。
+- 启动、录制、标定和 TinyMPC 阶段构建脚本统一接入日志封装；默认项目构建类型切换为 `Debug`。
+
+### PnP 与跟踪稳定性
+
+- PnP 从单个 IPPE 解改为 `solvePnPGeneric` 双解，并按连续性、重投影和旋转歧义选择。
+- 新增投影短边、平面入射角、双解歧义、位置/Yaw 标准差和综合质量。
+- IPPE 歧义不再把候选项直接压成零质量，而是保留选解并增加 EKF 方差。
+- 移除相机坐标系内的固定像素/角度跳变硬门限；Tracker 在 `odom` 中对大位置创新执行两帧确认。
+- 新增单帧高度创新门限，孤立 `target.z` 跳变不进入 EKF。
+- EKF 使用 PnP 绝对几何方差和检测置信度共同缩放测量噪声。
+- 串口新鲜度门控只接受已确认且 PnP 质量达标的测量，同时兼容传统检测器的 legacy 字段。
+- 新增 `/detector/pnp_candidates`，用于回放所有候选及拒绝原因。
+- 新增 P3 交互式标定/时间同步向导、短时 bag 录制器、内参候选检查器和 Pitch/Z 相关性报告。
+- 新增无界面引导式内参采集与标注样本恢复工具；静态标定默认提高曝光以解决暗画面。
+
+### 验证
+
+- `auto_aim_interfaces`、`yolo26_dnn_detector`、`armor_tracker`、`rm_serial_driver` 构建通过。
+- PnP、Tracker、串口新鲜度和 9 项 serial 主机功能测试通过。
+- 未进行相机、电机、A6 实车闭环或固件烧录验证。
+
+## v2026.11.30-internal.1
+
+发布日期：2026-11-30
+
+状态：内部候选版本。软件构建和主机回归通过，Ubuntu 部署与实车闭环待验收。
+
+### 安全与稳定性
+
+- RGB8 图像增加编码、尺寸、行步长和数据长度校验，限制超大图像并隔离处理异常。
+- CameraInfo 增加畸变系数长度和有限值校验，PnP 不再读取不足 5 个系数的缓冲区。
+- 跟踪器确认计数与丢失计数显式初始化。
+- 跟踪器拒绝零、负、非有限或过大的消息时间间隔。
+- serial/UDP 消息转换按实际数据长度扩容，移除空 vector 写入和错误 `sizeof` 使用。
+- serial/UDP 异步发送持有缓冲区副本，serial 写操作增加串行队列。
+- 新增图像边界、跟踪器初始化、消息转换和异步缓冲区生命周期回归测试。
+
+### 文档
+
+- 统一内部版本号、发布状态和流通范围。
+- 修复 README 中损坏的 YOLO26 启动命令。
+- 移除把旧上游仓库当作交付远端的说明。
+- 新增内部发布流程、版本清单和 SHA256 发布要求。
+
+### 验证
+
+- `auto_aim_interfaces`、`io_context`、`serial_driver`、`udp_driver`、`armor_tracker`、`armor_detector`、`yolo26_dnn_detector`、`rm_serial_driver` 构建通过。
+- 图像、跟踪器、传感器、串口、消息转换和 UDP 回环回归通过。
+- 世界坐标/A6 契约测试通过。
+- 未启动 ROS launch、串口、相机、电机或固件烧录流程。
+
+## v2026.11.27-source.1
+
+发布日期：2026-11-27
+
+- 世界 Pitch 改为发送世界/水平角，不再在上位机截断到 DM 机械区间。
+- A6 固定 40 ms TTL，失效目标主动发送 `valid=false`。
+- 增加离线坐标链路诊断、真实 A6 向量和双板 C 代码主机测试。
+- Yaw 零点和符号关系仍待机械验收，不得视为运动正确性证明。

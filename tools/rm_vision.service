@@ -1,0 +1,16 @@
+[Unit]
+Description=rm_vision auto-aim pipeline + YOLO web visualizer
+After=network.target multi-user.target
+
+[Service]
+Type=simple
+User=rm
+WorkingDirectory=%h/rm_vision_mpc/rm_vision
+ExecStart=%h/rm_vision_mpc/rm_vision/tools/auto_start.sh
+Restart=on-failure
+RestartSec=5
+Environment=HOME=%h
+Environment=ROS_DISTRO=humble
+
+[Install]
+WantedBy=multi-user.target

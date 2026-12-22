@@ -1,0 +1,10 @@
+/camera_node:
+  ros__parameters:
+    camera_info_url: package://rm_vision_bringup/config/camera_profiles/640x640/camera_info.yaml
+    frame_rate: 46.0
+    width: 640
+    height: 640
+    sensor_width: 1440
+    sensor_height: 1080
+    offset_x: -1
+    offset_y: -1

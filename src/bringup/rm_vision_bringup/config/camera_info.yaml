@@ -1,0 +1,28 @@
+image_width: 960
+image_height: 640
+camera_name: narrow_stereo
+# Derived from the 1440x1080 calibration for the centered 960x640 ROI
+# (offset 240,220). Principal point coordinates are shifted by the ROI offset.
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [1739.1304,    0.0,  479.5,
+             0.0, 1739.1304,  319.5,
+             0.              ,    0.              ,    1.              ]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1., 0., 0.,
+         0., 1., 0.,
+         0., 0., 1.]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [1739.1304,    0.0,  479.5,    0.0,
+             0.0, 1739.1304,  319.5,    0.0,
+             0.              ,    0.              ,    1.              ,    0.              ]

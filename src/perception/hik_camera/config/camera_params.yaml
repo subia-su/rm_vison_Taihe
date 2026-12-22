@@ -1,0 +1,13 @@
+/hik_camera:
+  ros__parameters:
+    camera_name: narrow_stereo
+
+    exposure_time: 6000
+    gain: 32.0
+    frame_rate: 46.0
+    width: 640
+    height: 640
+    sensor_width: 1440
+    sensor_height: 1080
+    offset_x: -1
+    offset_y: -1
