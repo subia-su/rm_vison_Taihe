@@ -154,8 +154,6 @@ ctest --test-dir build/rm_serial_driver --output-on-failure --no-tests=error
 - [串口节点](src/control/rm_serial_driver/src/ros/rm_serial_driver.cpp) 当前调用 `mpc_->solve(reference)`，诊断中将 `reference_progression` 设为 `false`。历史文档中的参考推进模式不能作为当前运行依据。
 - 伪串口断流时曾出现反馈过期后继续发送有效帧，以及退出超时。回归时应核对实际串口字节和进程退出码，单独记录主机测试、ROS 2 构建与硬件验收结果。
 
-更多资料见[架构与依赖规则](docs/architecture.md)、[版本记录](VERSION.md)和[变更日志](CHANGELOG.md)。现有文档版本为 `v2026.11.30-internal.1`。
-
 ## 许可证与第三方资源
 
 当前工作区未提供统一的根目录许可证，部分包的 `package.xml` 仍有待补全的许可声明。复用或分发前请分别核对各包、[TinyMPC](third_party/TinyMPC/)、模型权重、标定数据和相机 SDK 的授权范围。
