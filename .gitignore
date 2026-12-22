@@ -21,3 +21,9 @@ __pycache__/
 
 # Runtime-generated vendor caches
 $(ALLUSERSPROFILE)/
+
+# Generated host diagnostics and detector benchmark outputs
+/validation/*.json
+/validation/tinympc_benchmark_results.csv
+/tinympc_benchmark_results.csv
+/experiments/yolo26_onnx_cpu/results/
