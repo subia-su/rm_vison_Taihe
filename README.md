@@ -132,7 +132,7 @@ ros2 launch rm_vision_bringup no_hardware.launch.py
 | --- | --- | --- |
 | 消息与模型 | [interfaces](src/interfaces/) · [models](src/models/) | 字段语义、模型安装路径、类别表 |
 | 采集与检测 | [perception](src/perception/) | 图像格式、预处理、PnP 位姿与质量字段 |
-| 跟踪与估计 | [armor_tracker](src/tracking/armor_tracker/) · [rm_auto_aim_core](src/tracking/rm_auto_aim_core/README.md) | TF 时间、状态初始化、观测拒绝与重建 |
+| 跟踪与估计 | [armor_tracker](src/tracking/armor_tracker/) · [rm_auto_aim_core](src/tracking/rm_auto_aim_core/) | TF 时间、状态初始化、观测拒绝与重建 |
 | 规划与通信 | [control](src/control/rm_serial_driver/) · [transport](src/transport/) | 反馈失效、撤销帧、分包、短写与退出行为 |
 | 节点装配 | [bringup](src/bringup/rm_vision_bringup/) · [description](src/description/) | 参数覆盖顺序、节点名称、坐标树 |
 
@@ -157,3 +157,47 @@ ctest --test-dir build/rm_serial_driver --output-on-failure --no-tests=error
 ## 许可证与第三方资源
 
 当前工作区未提供统一的根目录许可证，部分包的 `package.xml` 仍有待补全的许可声明。复用或分发前请分别核对各包、[TinyMPC](third_party/TinyMPC/)、模型权重、标定数据和相机 SDK 的授权范围。
+
+<details>
+<summary>rm_auto_aim_core 第三方版权与 MIT 许可声明</summary>
+
+### TongjiSuperPower/sp_vision_25
+
+The PnP Yaw reprojection search, circular multi-armor target model, and
+low-arc ballistic flight-time iteration are adapted from:
+
+- Project: `TongjiSuperPower/sp_vision_25`
+- Source: <https://github.com/TongjiSuperPower/sp_vision_25>
+- Reference commit: `bd9f5e798fa3c6dd3b483ae6627796afb41c608d`
+- Upstream files: `tasks/auto_aim/solver.cpp`,
+  `tasks/auto_aim/target.cpp`, `tasks/auto_aim/aimer.cpp`,
+  `tools/trajectory.cpp`
+
+The implementation in this package was adapted for this repository's 11-state
+interface, configurable armor dimensions, PnP quality diagnostics, ROS message
+covariances, and A6 world-Pitch convention. It is not a direct copy of the
+upstream task loop.
+
+MIT License
+
+Copyright (c) 2025 TongjiSuperPower
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+</details>
