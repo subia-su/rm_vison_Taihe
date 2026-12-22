@@ -25,6 +25,8 @@
 #include "armor_detector/armor.hpp"
 #include "armor_detector/detector_node.hpp"
 #include "auto_aim_interfaces/image_validation.hpp"
+#include "rm_pnp/lights.hpp"
+#include "rm_pnp/parameters.hpp"
 
 namespace rm_auto_aim
 {
@@ -104,8 +106,7 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions & options)
 
   // Debug param change monitor (Foxy-compatible)
   debug_cb_handle_ =
-    this->add_on_set_parameters_callback(
-    [this](const std::vector<rclcpp::Parameter> & params) {
+    this->add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter> & params) {
       for (const auto & p : params) {
         if (p.get_name() == "debug") {
           debug_ = p.as_bool();
@@ -117,25 +118,22 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions & options)
       return result;
     });
 
+  geometry_ = plateParameters(*this);
+  const auto filter_config = filterParameters(*this);
   cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
     "/camera_info", rclcpp::SensorDataQoS(),
-    [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info) {
-      const bool valid_camera_matrix = std::all_of(
-        camera_info->k.begin(), camera_info->k.end(),
-        [](double value) {return std::isfinite(value);});
-      const bool valid_distortion =
-        camera_info->d.size() >= 5 && camera_info->d.size() <= 14 && std::all_of(
-        camera_info->d.begin(), camera_info->d.end(),
-        [](double value) {return std::isfinite(value);});
-      if (!valid_camera_matrix || !valid_distortion) {
+    [this, filter_config](sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info) {
+      if (!validCalibration(camera_info->k, camera_info->d, camera_info->distortion_model)) {
+        pnp_solver_.reset();
         RCLCPP_WARN_THROTTLE(
           this->get_logger(), *this->get_clock(), 1000, "Rejected invalid camera calibration");
         return;
       }
+      if (pnp_solver_ && cam_info_->k == camera_info->k && cam_info_->d == camera_info->d) return;
       cam_center_ = cv::Point2f(camera_info->k[2], camera_info->k[5]);
       cam_info_ = std::make_shared<sensor_msgs::msg::CameraInfo>(*camera_info);
-      pnp_solver_ = std::make_unique<PnPSolver>(camera_info->k, camera_info->d);
-      cam_info_sub_.reset();
+      pnp_solver_ =
+        std::make_unique<PnPSolver>(camera_info->k, camera_info->d, geometry_, filter_config);
     });
 
   // 只保留最新一帧（depth 1）：46Hz 输入下处理略慢时丢弃旧帧而非积压，
@@ -160,8 +158,7 @@ void ArmorDetectorNode::imageCallback(const sensor_msgs::msg::Image::ConstShared
 void ArmorDetectorNode::processImage(const sensor_msgs::msg::Image::ConstSharedPtr & img_msg)
 {
   if (!rm_auto_aim::validRgb8ImageLayout(
-      img_msg->encoding, img_msg->width, img_msg->height, img_msg->step, img_msg->data.size()))
-  {
+        img_msg->encoding, img_msg->width, img_msg->height, img_msg->step, img_msg->data.size())) {
     RCLCPP_WARN_THROTTLE(
       this->get_logger(), *this->get_clock(), 1000,
       "Rejected invalid RGB8 image layout: %ux%u step=%u bytes=%zu", img_msg->width,
@@ -184,15 +181,41 @@ void ArmorDetectorNode::processImage(const sensor_msgs::msg::Image::ConstSharedP
     text_marker_.id = 0;
 
     auto_aim_interfaces::msg::Armor armor_msg;
-    for (const auto & armor : armors) {
-      cv::Mat rvec, tvec;
-      bool success = pnp_solver_->solvePnP(armor, rvec, tvec);
-      if (success) {
+    const cv::Mat image(
+      img_msg->height, img_msg->width, CV_8UC3, const_cast<uint8_t *>(img_msg->data.data()),
+      img_msg->step);
+    for (auto & armor : armors) {
+      bool from_box = use_yolo_;
+      if (use_yolo_) {
+        std::vector<cv::Point2f> points = {
+          armor.left_light.bottom, armor.left_light.top, armor.right_light.top,
+          armor.right_light.bottom};
+        if (refineLights(
+              image, img_msg->encoding == "rgb8", get_parameter("detect_color").as_int() == RED,
+              points)) {
+          armor.left_light.bottom = points[0];
+          armor.left_light.top = points[1];
+          armor.right_light.top = points[2];
+          armor.right_light.bottom = points[3];
+          from_box = false;
+        }
+      }
+      const auto result =
+        pnp_solver_->solve(armor, rclcpp::Time(img_msg->header.stamp).seconds(), from_box);
+      if (result.accepted) {
+        const auto & rvec = result.rotation_vector;
+        const auto & tvec = result.translation_vector;
         // Fill basic info
         armor_msg.type = ARMOR_TYPE_STR[static_cast<int>(armor.type)];
         armor_msg.number = armor.number;
         armor_msg.confidence = armor.confidence;
-        armor_msg.reprojection_error = -1.0F;
+        armor_msg.reprojection_error = result.reprojection_error_px;
+        armor_msg.projected_short_edge_px = result.projected_short_edge_px;
+        armor_msg.pnp_quality = result.quality;
+        armor_msg.pnp_position_std_m = result.position_std_m;
+        armor_msg.pnp_yaw_std_rad = result.yaw_std_rad;
+        armor_msg.pnp_ambiguity_rad = result.ambiguity_rad;
+        armor_msg.pnp_ambiguous = result.ambiguous;
 
         // Fill pose
         armor_msg.pose.position.x = tvec.at<double>(0);
@@ -217,7 +240,7 @@ void ArmorDetectorNode::processImage(const sensor_msgs::msg::Image::ConstSharedP
 
         // Fill the markers
         armor_marker_.id++;
-        armor_marker_.scale.y = armor.type == ArmorType::SMALL ? 0.135 : 0.23;
+        armor_marker_.scale.y = geometry_.small_width;
         armor_marker_.pose = armor_msg.pose;
         text_marker_.id++;
         text_marker_.pose.position = armor_msg.pose.position;
@@ -227,7 +250,8 @@ void ArmorDetectorNode::processImage(const sensor_msgs::msg::Image::ConstSharedP
         marker_array_.markers.emplace_back(armor_marker_);
         marker_array_.markers.emplace_back(text_marker_);
       } else {
-        RCLCPP_WARN(this->get_logger(), "PnP failed!");
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 1000, "PnP rejected: %s", result.reason.c_str());
       }
     }
 
@@ -259,8 +283,6 @@ std::unique_ptr<Detector> ArmorDetectorNode::initDetector()
     .min_light_ratio = declare_parameter("armor.min_light_ratio", 0.7),
     .min_small_center_distance = declare_parameter("armor.min_small_center_distance", 0.8),
     .max_small_center_distance = declare_parameter("armor.max_small_center_distance", 3.2),
-    .min_large_center_distance = declare_parameter("armor.min_large_center_distance", 3.2),
-    .max_large_center_distance = declare_parameter("armor.max_large_center_distance", 5.5),
     .max_angle = declare_parameter("armor.max_angle", 35.0)};
 
   auto detector = std::make_unique<Detector>(binary_thres, detect_color, l_params, a_params);
@@ -323,10 +345,10 @@ std::vector<Armor> ArmorDetectorNode::detectArmors(
     // Sort lights and armors data by x coordinate
     std::sort(
       detector_->debug_lights.data.begin(), detector_->debug_lights.data.end(),
-      [](const auto & l1, const auto & l2) {return l1.center_x < l2.center_x;});
+      [](const auto & l1, const auto & l2) { return l1.center_x < l2.center_x; });
     std::sort(
       detector_->debug_armors.data.begin(), detector_->debug_armors.data.end(),
-      [](const auto & a1, const auto & a2) {return a1.center_x < a2.center_x;});
+      [](const auto & a1, const auto & a2) { return a1.center_x < a2.center_x; });
 
     lights_data_pub_->publish(detector_->debug_lights);
     armors_data_pub_->publish(detector_->debug_armors);

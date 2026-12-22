@@ -1,14 +1,17 @@
 // Copyright 2026 rm_vision contributors
 // Licensed under the Apache-2.0 License.
 
-#include "yolo26_dnn_detector/geometry/pnp_filter.hpp"
+#include "rm_pnp/pnp_filter.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <limits>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
 #include <stdexcept>
+
+#include "rm_pnp/geometry.hpp"
 
 namespace rm_auto_aim
 {
@@ -21,7 +24,7 @@ double clamped(double value, double minimum, double maximum)
 
 bool finiteMatrix(const cv::Mat & matrix)
 {
-  if (matrix.empty()) {
+  if (matrix.empty() || matrix.type() != CV_64FC1) {
     return false;
   }
   for (int row = 0; row < matrix.rows; ++row) {
@@ -107,13 +110,19 @@ PnpFilter::PnpFilter(const PnpFilterConfig & config) : config_(config)
 PnpFilterResult PnpFilter::evaluate(
   const std::string & key, double stamp_seconds, double box_width, double box_height,
   const cv::Mat & camera_matrix, const cv::Mat & distortion,
-  const std::vector<cv::Point3f> & object_points, const std::vector<cv::Point2f> & image_points)
+  const std::vector<cv::Point3f> & object_points, const std::vector<cv::Point2f> & image_points,
+  bool from_box)
 {
   PnpFilterResult result;
   if (
     key.empty() || !std::isfinite(stamp_seconds) || object_points.size() != image_points.size() ||
-    object_points.size() < 4 || camera_matrix.rows != 3 || camera_matrix.cols != 3 ||
-    !finiteMatrix(camera_matrix)) {
+    object_points.size() != 4 || !std::isfinite(box_width) || !std::isfinite(box_height) ||
+    camera_matrix.rows != 3 || camera_matrix.cols != 3 || !finiteMatrix(camera_matrix) ||
+    camera_matrix.at<double>(0, 0) <= 0 || camera_matrix.at<double>(1, 1) <= 0 ||
+    camera_matrix.at<double>(2, 2) != 1 ||
+    (!distortion.empty() &&
+     (!finiteMatrix(distortion) || (distortion.rows != 1 && distortion.cols != 1) ||
+      !validDistortionSize(distortion.total())))) {
     result.reason = "invalid_input";
     ++rejected_count_;
     return result;
@@ -125,6 +134,16 @@ PnpFilterResult PnpFilter::evaluate(
     !std::isfinite(short_edge) || !std::isfinite(long_edge) ||
     short_edge <= config_.min_projected_short_edge_px) {
     result.reason = "box_too_small";
+    ++rejected_count_;
+    return result;
+  }
+  const auto valid_point = [](const cv::Point2f & p) {
+    return std::isfinite(p.x) && std::isfinite(p.y);
+  };
+  if (
+    !std::all_of(image_points.begin(), image_points.end(), valid_point) ||
+    !cv::isContourConvex(image_points) || cv::contourArea(image_points) < 4.0) {
+    result.reason = "invalid_corners";
     ++rejected_count_;
     return result;
   }
@@ -177,13 +196,39 @@ PnpFilterResult PnpFilter::evaluate(
   std::vector<Solution> solutions;
   solutions.reserve(rotation_vectors.size());
   bool any_finite_reprojection = false;
-  const auto previous = previous_.find(key);
-  const bool has_continuity =
-    previous != previous_.end() && config_.continuity_window_seconds > 0.0 &&
-    std::isfinite(stamp_seconds - previous->second.stamp_seconds) &&
-    stamp_seconds >= previous->second.stamp_seconds &&
-    stamp_seconds - previous->second.stamp_seconds <= config_.continuity_window_seconds;
-
+  // Freeze the last completed frame for all observations at this timestamp.
+  // Only use a unique spatial match. A class label alone is not a plate ID.
+  const cv::Point2f center =
+    (image_points[0] + image_points[1] + image_points[2] + image_points[3]) * 0.25f;
+  const PreviousState * previous = nullptr;
+  auto & history = history_[key];
+  if (stamp_seconds > history.stamp) {
+    history.previous = std::move(history.current);
+    history.current.clear();
+    history.previous_stamp = history.stamp;
+    history.stamp = stamp_seconds;
+  }
+  if (
+    stamp_seconds == history.stamp &&
+    stamp_seconds - history.previous_stamp <= config_.continuity_window_seconds) {
+    for (const auto & state : history.previous) {
+      const double dt = stamp_seconds - history.previous_stamp;
+      const double gate = 0.5 * std::min(long_edge, state.width);
+      const auto motion = state.velocity * static_cast<float>(dt);
+      // Bridge short frame gaps only when motion predicts a unique nearby target.
+      const bool predicted_match = dt <= 0.08 && cv::norm(motion) <= 2 * gate &&
+                                   cv::norm(center - state.center - motion) <= gate;
+      if (!predicted_match && cv::norm(center - state.center) > gate) {
+        continue;
+      }
+      if (previous) {
+        previous = nullptr;
+        break;
+      }
+      previous = &state;
+    }
+  }
+  bool invalid_depth = false;
   for (std::size_t index = 0; index < rotation_vectors.size(); ++index) {
     Solution solution;
     solution.rotation_vector = rotation_vectors[index];
@@ -195,7 +240,8 @@ PnpFilterResult PnpFilter::evaluate(
     }
 
     const double depth = solution.translation_vector.at<double>(2);
-    if (!std::isfinite(depth)) {
+    if (!std::isfinite(depth) || depth < config_.min_depth_m || depth > config_.max_depth_m) {
+      invalid_depth = true;
       continue;
     }
     cv::Rodrigues(solution.rotation_vector, solution.rotation);
@@ -218,22 +264,40 @@ PnpFilterResult PnpFilter::evaluate(
     }
 
     solution.selection_score = solution.reprojection_error;
-    if (has_continuity) {
+    if (previous) {
       const cv::Point3d current_position(
         solution.translation_vector.at<double>(0), solution.translation_vector.at<double>(1),
         depth);
-      const cv::Point3d position_delta = current_position - previous->second.position;
+      const cv::Point3d position_delta = current_position - previous->position;
       const double distance = std::sqrt(position_delta.dot(position_delta));
-      const double angle = rotationAngle(solution.rotation, previous->second.rotation);
-      solution.selection_score += 0.02 * angle * 180.0 / CV_PI + 0.08 * std::min(distance, 3.0);
+      const double angle = rotationAngle(solution.rotation, previous->rotation);
+      // Lamp bloom can bias depth. Fade the prior instead of dropping it at one cutoff.
+      const double ratio = distance / std::max(0.25, depth * 0.15);
+      const double weight = std::max(0.0, std::min(1.0, 2.0 - ratio));
+      if (weight > 0) {
+        // Bound the prior at twice the configured pixel noise.
+        solution.selection_score +=
+          weight * config_.reprojection_sigma_px * std::min(2.0, 1.5 * angle);
+      }
     }
     solutions.emplace_back(std::move(solution));
   }
 
   if (solutions.empty()) {
-    result.reason = any_finite_reprojection ? "reprojection_error" : "nonfinite_solution";
+    result.reason = any_finite_reprojection
+                      ? "reprojection_error"
+                      : (invalid_depth ? "invalid_depth" : "nonfinite_solution");
     ++rejected_count_;
     return result;
+  }
+
+  // As the two branches converge, let pixel evidence determine the side again.
+  if (previous && solutions.size() == 2 && !from_box) {
+    const double gap = rotationAngle(solutions[0].rotation, solutions[1].rotation);
+    const double scale = clamped(gap / config_.ambiguous_rotation_rad - 1.0, 0.0, 1.0);
+    for (auto & s : solutions) {
+      s.selection_score = s.reprojection_error + scale * (s.selection_score - s.reprojection_error);
+    }
   }
 
   const auto selected_iterator = std::min_element(
@@ -262,14 +326,6 @@ PnpFilterResult PnpFilter::evaluate(
   const double x = selected.translation_vector.at<double>(0);
   const double y = selected.translation_vector.at<double>(1);
   const double z = selected.translation_vector.at<double>(2);
-  if (
-    !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || z < config_.min_depth_m ||
-    z > config_.max_depth_m) {
-    result.reason = "invalid_depth";
-    ++rejected_count_;
-    return result;
-  }
-
   const double ray_norm = std::sqrt(x * x + y * y + z * z);
   if (!std::isfinite(ray_norm) || ray_norm <= 1.0e-9) {
     result.reason = "invalid_solution";
@@ -314,13 +370,43 @@ PnpFilterResult PnpFilter::evaluate(
       (0.30 + 0.70 * incidence_confidence) * ambiguity_confidence * aspect_confidence,
     0.0, 1.0);
 
+  if (from_box) {
+    // A fitted rectangle loses perspective. A tiny residual does not resolve yaw.
+    result.ambiguous = true;
+    result.yaw_std_rad = std::max(result.yaw_std_rad, 0.75);
+    result.position_std_m = std::max(result.position_std_m, z / result.projected_short_edge_px);
+    result.quality = std::min(result.quality, config_.ambiguity_quality_floor);
+  }
+  // A branch change during a short interval is unreliable even when both
+  // reprojections are good. Keep the pose visible in diagnostics, but propagate
+  // the disagreement to the tracker instead of smoothing the reported pose.
+  if (previous && result.ambiguous) {
+    const double dt = stamp_seconds - history.previous_stamp;
+    const double delta = rotationAngle(selected.rotation, previous->rotation);
+    const double limit = config_.ambiguous_rotation_rad * std::max(1.0, dt / 0.025);
+    if (delta > limit) {
+      result.yaw_std_rad = std::max(result.yaw_std_rad, delta);
+      result.position_std_m = std::max(result.position_std_m, std::abs(z - previous->position.z));
+      result.quality *= std::pow(limit / delta, 2);
+    }
+  }
   if (result.quality < config_.min_quality) {
     result.reason = "low_pnp_quality";
     ++rejected_count_;
     return result;
   }
 
-  previous_[key] = PreviousState{stamp_seconds, cv::Point3d(x, y, z), selected.rotation};
+  if (
+    stamp_seconds == history.stamp && history.current.size() < 64 &&
+    config_.continuity_window_seconds > 0.0) {
+    cv::Point2f velocity;
+    const double dt = stamp_seconds - history.previous_stamp;
+    if (previous && dt > 0.001 && dt <= 0.08) {
+      velocity = (center - previous->center) * static_cast<float>(1.0 / dt);
+    }
+    history.current.push_back(
+      {center, velocity, long_edge, cv::Point3d(x, y, z), selected.rotation});
+  }
   result.accepted = true;
   return result;
 }

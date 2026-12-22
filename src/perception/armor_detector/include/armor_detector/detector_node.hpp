@@ -70,6 +70,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   cv::Point2f cam_center_;
   std::shared_ptr<sensor_msgs::msg::CameraInfo> cam_info_;
+  PlateGeometry geometry_;
   std::unique_ptr<PnPSolver> pnp_solver_;
 
   // Image subscrpition

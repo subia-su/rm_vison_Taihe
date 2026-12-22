@@ -27,32 +27,10 @@ constexpr int NUM_ANCHORS = 8400;
 constexpr int NUM_CLASSES = 18;
 constexpr int NUM_FEATURES = 4 + NUM_CLASSES + 1;  // 23
 
-struct ClassMeta
-{
-  const char * number;
-  ArmorType type;
-};
-
-const ClassMeta CLASS_META[NUM_CLASSES] = {
-  {"guard", ArmorType::LARGE},   // 0  B_G 蓝哨兵
-  {"1", ArmorType::SMALL},       // 1  B_1
-  {"2", ArmorType::SMALL},       // 2  B_2
-  {"3", ArmorType::SMALL},       // 3  B_3
-  {"4", ArmorType::SMALL},       // 4  B_4
-  {"5", ArmorType::SMALL},       // 5  B_5
-  {"outpost", ArmorType::SMALL}, // 6  B_O 蓝前哨站
-  {"base", ArmorType::SMALL},    // 7  B_Bs 蓝基地小
-  {"base", ArmorType::LARGE},    // 8  B_Bb 蓝基地大
-  {"guard", ArmorType::LARGE},   // 9  R_G 红哨兵
-  {"1", ArmorType::SMALL},       // 10 R_1
-  {"2", ArmorType::SMALL},       // 11 R_2
-  {"3", ArmorType::SMALL},       // 12 R_3
-  {"4", ArmorType::SMALL},       // 13 R_4
-  {"5", ArmorType::SMALL},       // 14 R_5
-  {"outpost", ArmorType::SMALL}, // 15 R_O 红前哨站
-  {"base", ArmorType::SMALL},    // 16 R_Bs 红基地小
-  {"base", ArmorType::LARGE},    // 17 R_Bb 红基地大
-};
+// The model retains both base labels, but all physical plates use the same size.
+const char * CLASS_NUMBER[NUM_CLASSES] = {
+  "guard", "1", "2", "3", "4", "5", "outpost", "base", "base",
+  "guard", "1", "2", "3", "4", "5", "outpost", "base", "base"};
 
 const char * CLASS_NAME[NUM_CLASSES] = {
   "B_G", "B_1", "B_2", "B_3", "B_4", "B_5", "B_O", "B_Bs", "B_Bb",
@@ -308,8 +286,8 @@ std::vector<Armor> YoloDetector::detect(const cv::Mat & rgb_img, int detect_colo
     armor.right_light.top = corners[2];
     armor.right_light.bottom = corners[3];
 
-    armor.type = CLASS_META[d.cls].type;
-    armor.number = CLASS_META[d.cls].number;
+    armor.type = ArmorType::SMALL;
+    armor.number = CLASS_NUMBER[d.cls];
     armor.classfication_result = CLASS_NAME[d.cls];
     armor.confidence = d.conf;
 

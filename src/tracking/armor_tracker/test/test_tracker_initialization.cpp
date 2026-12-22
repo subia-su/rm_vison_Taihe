@@ -287,3 +287,15 @@ TEST(TrackerInitialization, CoreDetectingSurvivesShortDetectionGap)
   tracker.update(circularArmorAt(center, 0.40, 0, 0.0, 100'000'000U));
   EXPECT_EQ(tracker.tracker_state, rm_auto_aim::Tracker::TRACKING);
 }
+
+TEST(TrackerInitialization, MissingPnpDiagnosticsDoNotGetFullQuality)
+{
+  auto tracker = configuredTracker();
+  auto message = matchingArmor();
+  message->armors.front().reprojection_error = -1.0F;
+  tracker.init(message);
+  EXPECT_EQ(tracker.tracker_state, rm_auto_aim::Tracker::LOST);
+  message->armors.front().pnp_quality = 0.8F;
+  tracker.init(message);
+  EXPECT_EQ(tracker.tracker_state, rm_auto_aim::Tracker::DETECTING);
+}

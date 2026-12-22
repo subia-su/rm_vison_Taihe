@@ -20,61 +20,26 @@
 #include "auto_aim_interfaces/msg/armors.hpp"
 #include "auto_aim_interfaces/msg/pnp_candidates.hpp"
 #include "auto_aim_interfaces/msg/yolo_boxes.hpp"
+#include "rm_pnp/lights.hpp"
+#include "rm_pnp/parameters.hpp"
 #include "yolo26_dnn_detector/inference/opencv_yolo_detector.hpp"
 #include "yolo26_dnn_detector/inference/openvino_yolo_detector.hpp"
-#include "yolo26_dnn_detector/geometry/pnp_filter.hpp"
 
 namespace rm_auto_aim
 {
 namespace
 {
-struct ClassMetadata
-{
-  std::string number;
-  std::string armor_type;
-  bool large;
-};
-
-ClassMetadata classMetadata(const std::string & class_name)
+std::string armorNumber(const std::string & class_name)
 {
   const auto separator = class_name.find('_');
-  const std::string role =
-    separator == std::string::npos ? class_name : class_name.substr(separator + 1);
-
-  if (role == "sentry") {
-    return {"guard", "large", true};
-  }
-  if (role == "hero") {
-    return {"1", "small", false};
-  }
-  if (role == "engineer") {
-    return {"2", "small", false};
-  }
-  if (role.rfind("infantry_", 0) == 0) {
-    return {role.substr(9), "small", false};
-  }
-  if (role == "outpost") {
-    return {"outpost", "small", false};
-  }
-  if (role == "base_large") {
-    return {"base", "large", true};
-  }
-  if (role == "base_small") {
-    return {"base", "small", false};
-  }
-  return {"", "small", false};
-}
-
-std::vector<cv::Point3f> objectPoints(bool large)
-{
-  const double width = (large ? 225.0 : 135.0) / 1000.0;
-  const double height = 55.0 / 1000.0;
-  return {
-    {0.0F, static_cast<float>(width / 2), static_cast<float>(-height / 2)},
-    {0.0F, static_cast<float>(width / 2), static_cast<float>(height / 2)},
-    {0.0F, static_cast<float>(-width / 2), static_cast<float>(height / 2)},
-    {0.0F, static_cast<float>(-width / 2), static_cast<float>(-height / 2)},
-  };
+  const auto role = class_name.substr(separator == std::string::npos ? 0 : separator + 1);
+  if (role == "sentry") return "guard";
+  if (role == "hero") return "1";
+  if (role == "engineer") return "2";
+  if (role.rfind("infantry_", 0) == 0) return role.substr(9);
+  if (role == "outpost") return "outpost";
+  if (role == "base_large" || role == "base_small") return "base";
+  return "";
 }
 
 std::array<double, 4> rotationToQuaternion(const cv::Mat & rotation)
@@ -132,10 +97,10 @@ public:
       ament_index_cpp::get_package_share_directory("rm_vision_models") + "/models/yolo26_obb";
     const std::string backend = this->declare_parameter<std::string>("dnn.backend", "opencv_dnn");
     const bool use_openvino = backend == "openvino_fp32" || backend == "openvino_int8";
-    const std::string default_model =
-      backend == "openvino_int8" ? models_path + "/yolo26_obb_int8.xml"
-      : use_openvino             ? models_path + "/yolo26_obb_fp32.xml"
-                                 : models_path + "/yolo26_obb.onnx";
+    const std::string default_model = backend == "openvino_int8"
+                                        ? models_path + "/yolo26_obb_int8.xml"
+                                      : use_openvino ? models_path + "/yolo26_obb_fp32.xml"
+                                                     : models_path + "/yolo26_obb.onnx";
     const std::string default_classes = models_path + "/yolo26_classes.txt";
     const std::string model_path = this->declare_parameter("dnn.model_path", default_model);
     std::string default_bin = model_path;
@@ -151,30 +116,8 @@ public:
     const int threads = this->declare_parameter("dnn.threads", 16);
     this->declare_parameter("detect_color", 0);
 
-    PnpFilterConfig filter_config;
-    filter_config.max_reprojection_error_px =
-      this->declare_parameter("filter.max_reprojection_error_px", 8.0);
-    filter_config.min_box_aspect = this->declare_parameter("filter.min_box_aspect", 1.2);
-    filter_config.max_box_aspect = this->declare_parameter("filter.max_box_aspect", 6.5);
-    filter_config.min_depth_m = this->declare_parameter("filter.min_depth_m", 0.05);
-    filter_config.max_depth_m = this->declare_parameter("filter.max_depth_m", 12.0);
-    filter_config.min_projected_short_edge_px =
-      this->declare_parameter("filter.min_projected_short_edge_px", 2.0);
-    filter_config.min_quality = this->declare_parameter("filter.min_quality", 0.01);
-    filter_config.reprojection_sigma_px =
-      this->declare_parameter("filter.reprojection_sigma_px", 1.5);
-    filter_config.good_short_edge_px = this->declare_parameter("filter.good_short_edge_px", 12.0);
-    filter_config.good_incidence_cos = this->declare_parameter("filter.good_incidence_cos", 0.15);
-    filter_config.ambiguous_rotation_rad =
-      this->declare_parameter("filter.ambiguous_rotation_rad", 0.35);
-    filter_config.ambiguity_quality_floor =
-      this->declare_parameter("filter.ambiguity_quality_floor", 0.35);
-    filter_config.aspect_outlier_quality_scale =
-      this->declare_parameter("filter.aspect_outlier_quality_scale", 0.35);
-    filter_config.continuity_window_seconds =
-      this->declare_parameter("filter.continuity_window_seconds", 0.25);
-    filter_config.reject_invalid_aspect =
-      this->declare_parameter("filter.reject_invalid_aspect", false);
+    geometry_ = plateParameters(*this);
+    const auto filter_config = filterParameters(*this);
     pnp_filter_ = std::make_unique<PnpFilter>(filter_config);
 
     if (use_openvino) {
@@ -194,17 +137,20 @@ public:
     camera_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
       "/camera_info", rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr message) {
-        const bool valid_camera_matrix = std::all_of(
-          message->k.begin(), message->k.end(), [](double value) { return std::isfinite(value); });
-        const bool valid_distortion = message->d.size() >= 5 && message->d.size() <= 14 &&
-                                      std::all_of(
-                                        message->d.begin(), message->d.end(),
-                                        [](double value) { return std::isfinite(value); });
-        if (!valid_camera_matrix || !valid_distortion) {
+        if (!validCalibration(message->k, message->d, message->distortion_model)) {
+          camera_matrix_.release();
+          pnp_filter_->reset();
           RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000, "Rejected invalid camera calibration");
           return;
         }
+        if (
+          !camera_matrix_.empty() &&
+          std::equal(message->k.begin(), message->k.end(), camera_matrix_.ptr<double>()) &&
+          message->d.size() == distortion_.total() &&
+          std::equal(message->d.begin(), message->d.end(), distortion_.ptr<double>()))
+          return;
+        pnp_filter_->reset();
         camera_matrix_ = cv::Mat(3, 3, CV_64F);
         for (int row = 0; row < 3; ++row) {
           for (int column = 0; column < 3; ++column) {
@@ -259,8 +205,8 @@ private:
       boxes.header = message->header;
       for (const auto & detection : detections) {
         const std::string & class_name = detector_->className(detection.class_id);
-        const ClassMetadata metadata = classMetadata(class_name);
-        if (metadata.number.empty()) {
+        const auto number = armorNumber(class_name);
+        if (number.empty()) {
           continue;
         }
 
@@ -270,7 +216,7 @@ private:
         }
         auto_aim_interfaces::msg::YoloBox box;
         box.class_name = class_name;
-        box.number = metadata.number;
+        box.number = number;
         box.color = class_name.rfind("red_", 0) == 0 ? "RED" : "BLUE";
         box.confidence = detection.score;
         for (std::size_t index = 0; index < detection.corners.size(); ++index) {
@@ -279,16 +225,17 @@ private:
         }
         boxes.boxes.push_back(box);
 
-        const auto object_points = objectPoints(metadata.large);
+        const bool refined = refineLights(image, is_rgb, box.color == "RED", image_points);
+        const auto object_points = geometry_.points();
         const double stamp_seconds = rclcpp::Time(message->header.stamp).seconds();
         const PnpFilterResult filter_result = pnp_filter_->evaluate(
-          class_name + ":" + metadata.number, stamp_seconds, detection.width, detection.height,
-          camera_matrix_, distortion_, object_points, image_points);
+          box.color + ":" + number, stamp_seconds, detection.width, detection.height,
+          camera_matrix_, distortion_, object_points, image_points, !refined);
 
         auto_aim_interfaces::msg::PnpCandidate debug_candidate;
         debug_candidate.class_name = class_name;
-        debug_candidate.number = metadata.number;
-        debug_candidate.type = metadata.armor_type;
+        debug_candidate.number = number;
+        debug_candidate.type = "small";
         debug_candidate.accepted = filter_result.accepted;
         debug_candidate.reason = filter_result.reason;
         debug_candidate.reprojection_error_px =
@@ -321,7 +268,7 @@ private:
             this->get_logger(), *this->get_clock(), 1000,
             "Rejected PnP result (%s): %s aspect=%.2f reproj=%.2fpx "
             "short=%.1fpx incidence=%.2f ambiguity=%.2frad quality=%.2f",
-            metadata.number.c_str(), filter_result.reason.c_str(), filter_result.box_aspect,
+            number.c_str(), filter_result.reason.c_str(), filter_result.box_aspect,
             filter_result.reprojection_error_px, filter_result.projected_short_edge_px,
             filter_result.incidence_cos, filter_result.ambiguity_rad, filter_result.quality);
           continue;
@@ -329,7 +276,7 @@ private:
         if (filter_result.aspect_outlier) {
           RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
-            "PnP aspect outlier (%s): aspect=%.2f accepted provisionally", metadata.number.c_str(),
+            "PnP aspect outlier (%s): aspect=%.2f accepted provisionally", number.c_str(),
             filter_result.box_aspect);
         }
 
@@ -338,8 +285,8 @@ private:
         const auto quaternion = rotationToQuaternion(rotation_matrix);
 
         auto_aim_interfaces::msg::Armor armor;
-        armor.number = metadata.number;
-        armor.type = metadata.armor_type;
+        armor.number = number;
+        armor.type = "small";
         armor.confidence = detection.score;
         armor.reprojection_error = static_cast<float>(filter_result.reprojection_error_px);
         armor.projected_short_edge_px = static_cast<float>(filter_result.projected_short_edge_px);
@@ -370,6 +317,7 @@ private:
   }
 
   std::unique_ptr<YoloDetectorBase> detector_;
+  PlateGeometry geometry_;
   std::unique_ptr<PnpFilter> pnp_filter_;
   rclcpp::Publisher<auto_aim_interfaces::msg::Armors>::SharedPtr armors_pub_;
   rclcpp::Publisher<auto_aim_interfaces::msg::PnpCandidates>::SharedPtr pnp_debug_pub_;

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <opencv2/calib3d.hpp>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -116,6 +117,13 @@ PnpSolver::PnpSolver(
   large_armor_(std::move(large_armor)),
   config_(std::move(config))
 {
+  if (
+    config_.yaw_search_degrees < 0 || config_.yaw_search_degrees > 360 ||
+    (config_.yaw_search_degrees > 0 &&
+     (!std::isfinite(config_.yaw_search_step_degrees) || config_.yaw_search_step_degrees <= 0 ||
+      config_.yaw_search_degrees / config_.yaw_search_step_degrees > 100000))) {
+    throw std::invalid_argument("Invalid PnP yaw search range or step");
+  }
 }
 
 PnpResult PnpSolver::solve(const PnpObservation & observation) const
@@ -156,8 +164,17 @@ PnpResult PnpSolver::solve(const PnpObservation & observation) const
   double best_error = std::numeric_limits<double>::infinity();
   Eigen::Matrix3d best_camera_from_armor = Eigen::Matrix3d::Identity();
   Eigen::Vector3d best_camera_t_armor = Eigen::Vector3d::Zero();
-  std::vector<Eigen::Matrix3d> rotations;
+  std::vector<std::pair<Eigen::Matrix3d, double>> rotations;
+  bool invalid_depth = false;
   for (int index = 0; index < solution_count; ++index) {
+    if (!cv::checkRange(rotation_vectors[index]) || !cv::checkRange(translation_vectors[index])) {
+      continue;
+    }
+    const double depth = translation_vectors[index].at<double>(2);
+    if (depth < config_.min_depth_m || depth > config_.max_depth_m) {
+      invalid_depth = true;
+      continue;
+    }
     cv::Mat rotation_matrix;
     cv::Rodrigues(rotation_vectors[index], rotation_matrix);
     Eigen::Matrix3d camera_from_armor = fromCv(rotation_matrix);
@@ -166,7 +183,8 @@ PnpResult PnpSolver::solve(const PnpObservation & observation) const
       translation_vectors[index].at<double>(2));
     const double error = reprojectionError(
       objects, observation.image_points, camera_from_armor, camera_t_armor, camera_);
-    rotations.push_back(camera_from_armor);
+    if (!std::isfinite(error)) continue;
+    rotations.emplace_back(camera_from_armor, error);
     if (error < best_error) {
       best_error = error;
       best_camera_from_armor = camera_from_armor;
@@ -174,32 +192,36 @@ PnpResult PnpSolver::solve(const PnpObservation & observation) const
     }
   }
   if (!std::isfinite(best_error)) {
-    result.reason = "nonfinite_solution";
+    result.reason = invalid_depth ? "invalid_depth" : "nonfinite_solution";
     return result;
   }
   for (const auto & rotation : rotations) {
-    result.ambiguity_rad =
-      std::max(result.ambiguity_rad, rotationAngle(best_camera_from_armor, rotation));
+    if (rotation.second > config_.max_reprojection_error_px) continue;
+    const double weight = std::exp(-(rotation.second - best_error) / 1.5);
+    result.ambiguity_rad = std::max(
+      result.ambiguity_rad, weight * rotationAngle(best_camera_from_armor, rotation.first));
   }
 
   Eigen::Matrix3d camera_from_world =
-    world_from_gimbal_.rotation.transpose() * gimbal_from_camera_.rotation.transpose();
+    (world_from_gimbal_.rotation * gimbal_from_camera_.rotation).transpose();
   Eigen::Vector3d world_t_armor =
     world_from_gimbal_.rotation *
       (gimbal_from_camera_.rotation * best_camera_t_armor + gimbal_from_camera_.translation) +
     world_from_gimbal_.translation;
-  if (
-    !finite(world_t_armor) || world_t_armor.z() < 0.0 ||
-    best_camera_t_armor.z() < config_.min_depth_m ||
-    best_camera_t_armor.z() > config_.max_depth_m) {
-    result.reason = "invalid_depth";
+  if (!finite(world_t_armor)) {
+    result.reason = "invalid_transform";
     return result;
   }
 
   Eigen::Matrix3d world_from_armor =
     world_from_gimbal_.rotation * gimbal_from_camera_.rotation * best_camera_from_armor;
   double best_yaw = std::atan2(world_from_armor(1, 0), world_from_armor(0, 0));
-  double best_yaw_error = best_error;
+  auto continuity = [&](double yaw) {
+    return observation.has_previous_world_yaw && std::isfinite(observation.previous_world_yaw)
+             ? 0.02 * std::abs(std::remainder(yaw - observation.previous_world_yaw, 2.0 * CV_PI))
+             : 0.0;
+  };
+  double best_yaw_error = best_error + continuity(best_yaw);
   if (geometry.optimize_yaw && config_.yaw_search_degrees > 0) {
     const double gimbal_yaw =
       std::atan2(world_from_gimbal_.rotation(1, 0), world_from_gimbal_.rotation(0, 0));
@@ -214,11 +236,7 @@ PnpResult PnpSolver::solve(const PnpObservation & observation) const
       const double error = reprojectionError(
         objects, observation.image_points, candidate_camera_from_armor, best_camera_t_armor,
         camera_);
-      double continuity_penalty = 0.0;
-      if (observation.has_previous_world_yaw) {
-        continuity_penalty = 0.02 * std::abs(std::remainder(
-                                      candidate_yaw - observation.previous_world_yaw, 2.0 * CV_PI));
-      }
+      const double continuity_penalty = continuity(candidate_yaw);
       if (error + continuity_penalty < best_yaw_error) {
         best_yaw_error = error + continuity_penalty;
         best_yaw = candidate_yaw;

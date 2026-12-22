@@ -93,6 +93,10 @@
     dnn.nms_threshold: 0.5
     dnn.threads: 6
 
+    # All classes use small plates. Light-center spacing and lamp length in meters.
+    pnp.small_width_m: 0.135
+    pnp.height_m: 0.055
+
     # PnP geometry, solver ambiguity, and pose-uncertainty quality
     filter.max_reprojection_error_px: 5.0
     filter.min_box_aspect: 1.2

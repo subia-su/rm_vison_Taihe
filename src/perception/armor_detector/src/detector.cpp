@@ -170,10 +170,8 @@ ArmorType Detector::isArmor(const Light & light_1, const Light & light_2)
   // Distance between the center of 2 lights (unit : light length)
   float avg_light_length = (light_1.length + light_2.length) / 2;
   float center_distance = cv::norm(light_1.center - light_2.center) / avg_light_length;
-  bool center_distance_ok = (a.min_small_center_distance <= center_distance &&
-                             center_distance < a.max_small_center_distance) ||
-                            (a.min_large_center_distance <= center_distance &&
-                             center_distance < a.max_large_center_distance);
+  const bool center_distance_ok = a.min_small_center_distance <= center_distance &&
+    center_distance < a.max_small_center_distance;
 
   // Angle of light center connection
   cv::Point2f diff = light_1.center - light_2.center;
@@ -182,13 +180,7 @@ ArmorType Detector::isArmor(const Light & light_1, const Light & light_2)
 
   bool is_armor = light_ratio_ok && center_distance_ok && angle_ok;
 
-  // Judge armor type
-  ArmorType type;
-  if (is_armor) {
-    type = center_distance > a.min_large_center_distance ? ArmorType::LARGE : ArmorType::SMALL;
-  } else {
-    type = ArmorType::INVALID;
-  }
+  const auto type = is_armor ? ArmorType::SMALL : ArmorType::INVALID;
 
   // Fill in debug information
   auto_aim_interfaces::msg::DebugArmor armor_data;

@@ -45,7 +45,6 @@ void NumberClassifier::extractNumbers(const cv::Mat & src, std::vector<Armor> & 
   // Image size after warp
   const int warp_height = 28;
   const int small_armor_width = 32;
-  const int large_armor_width = 54;
   // Number ROI size
   const cv::Size roi_size(20, 28);
 
@@ -57,7 +56,7 @@ void NumberClassifier::extractNumbers(const cv::Mat & src, std::vector<Armor> & 
 
     const int top_light_y = (warp_height - light_length) / 2 - 1;
     const int bottom_light_y = top_light_y + light_length;
-    const int warp_width = armor.type == ArmorType::SMALL ? small_armor_width : large_armor_width;
+    const int warp_width = small_armor_width;
     cv::Point2f target_vertices[4] = {
       cv::Point(0, bottom_light_y),
       cv::Point(0, top_light_y),
@@ -132,14 +131,7 @@ void NumberClassifier::classify(std::vector<Armor> & armors)
           }
         }
 
-        bool mismatch_armor_type = false;
-        if (armor.type == ArmorType::LARGE) {
-          mismatch_armor_type =
-            armor.number == "outpost" || armor.number == "2" || armor.number == "guard";
-        } else if (armor.type == ArmorType::SMALL) {
-          mismatch_armor_type = armor.number == "1" || armor.number == "base";
-        }
-        return mismatch_armor_type;
+        return false;
       }),
     armors.end());
 }

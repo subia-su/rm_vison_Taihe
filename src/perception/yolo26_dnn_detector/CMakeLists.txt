@@ -30,10 +30,10 @@ add_library(yolo26_dnn_node_component SHARED
   src/inference/dnn_preprocess.cpp
   src/inference/openvino_yolo_detector.cpp
   src/inference/opencv_yolo_detector.cpp
-  src/geometry/pnp_filter.cpp
+  ../common/pnp_filter.cpp
   src/ros/yolo26_dnn_node.cpp
 )
-target_include_directories(yolo26_dnn_node_component PRIVATE include)
+target_include_directories(yolo26_dnn_node_component PRIVATE include ../common/include)
 target_link_libraries(yolo26_dnn_node_component ${OpenCV_LIBS} openvino::runtime)
 ament_target_dependencies(yolo26_dnn_node_component
   rclcpp
@@ -72,8 +72,8 @@ if(BUILD_TESTING)
   set(ament_cmake_copyright_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 
-  ament_add_gtest(test_pnp_filter test/test_pnp_filter.cpp src/geometry/pnp_filter.cpp)
-  target_include_directories(test_pnp_filter PRIVATE include)
+  ament_add_gtest(test_pnp_filter test/test_pnp_filter.cpp ../common/pnp_filter.cpp)
+  target_include_directories(test_pnp_filter PRIVATE include ../common/include)
   target_link_libraries(test_pnp_filter ${OpenCV_LIBS})
 
   ament_add_gtest(test_dnn_preprocess test/test_dnn_preprocess.cpp src/inference/dnn_preprocess.cpp)
@@ -84,4 +84,5 @@ if(BUILD_TESTING)
   ament_target_dependencies(test_image_validation auto_aim_interfaces)
 endif()
 
+install(DIRECTORY ../common/include/ DESTINATION include)
 ament_auto_package()

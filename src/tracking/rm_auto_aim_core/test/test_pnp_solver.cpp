@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <opencv2/calib3d.hpp>
+#include <stdexcept>
 #include <vector>
 
 #include "rm_auto_aim_core/pnp_solver.hpp"
@@ -89,4 +92,56 @@ TEST(PnpSolver, RecoversWorldPoseAndOptimizesYaw)
   EXPECT_NEAR(result.world_t_armor.z(), world_point.z(), 0.02);
   EXPECT_NEAR(result.world_yaw, true_yaw, 0.03);
   EXPECT_LT(result.reprojection_error_px, 0.5);
+}
+
+TEST(PnpSolver, NoncommutingExtrinsicsAndNegativeWorldHeight)
+{
+  CameraCalibration camera;
+  camera.camera_matrix = (cv::Mat_<double>(3, 3) << 1000, 0, 640, 0, 1000, 512, 0, 0, 1);
+  Transform3d gc, wg;
+  gc.rotation << 0, 0, 1, -1, 0, 0, 0, -1, 0;
+  gc.translation << 0.09, 0.02, 0.03;
+  wg.rotation = Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ()) *
+                Eigen::AngleAxisd(0.2, Eigen::Vector3d::UnitY());
+  wg.translation << 0.1, 0.05, 0.02;
+  ArmorGeometry small;
+  ArmorGeometry large = small;
+  large.width = 0.225;
+  PnpSolver solver(camera, gc, wg, small, large);
+  for (auto size : {ArmorSize::SMALL, ArmorSize::LARGE}) {
+    for (double yaw : {-0.35, 0.1, 0.65}) {
+      const auto world = armorRotation(yaw, small.incline);
+      const Eigen::Matrix3d rotation = (wg.rotation * gc.rotation).transpose() * world;
+      cv::Mat r(3, 3, CV_64F);
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) r.at<double>(i, j) = rotation(i, j);
+      std::vector<cv::Point2f> points;
+      const Eigen::Vector3d t(0.15, 0.12, 3.0);
+      cv::projectPoints(
+        objectPoints(size == ArmorSize::SMALL ? small : large), r, cv::Vec3d(t.x(), t.y(), t.z()),
+        camera.camera_matrix, camera.distortion, points);
+      PnpObservation obs;
+      obs.size = size;
+      std::copy(points.begin(), points.end(), obs.image_points.begin());
+      const auto result = solver.solve(obs);
+      ASSERT_TRUE(result.accepted) << result.reason;
+      EXPECT_LT(result.world_t_armor.z(), 0);
+      EXPECT_LT(
+        (result.world_t_armor - (wg.rotation * (gc.rotation * t + gc.translation) + wg.translation))
+          .norm(),
+        0.001);
+      EXPECT_LT((result.camera_from_armor - rotation).norm(), 0.002);
+      EXPECT_NEAR(result.world_yaw, yaw, 0.002);
+      EXPECT_LT(result.reprojection_error_px, 0.01);
+    }
+  }
+}
+
+TEST(PnpSolver, RejectsUnboundedYawSearch)
+{
+  rm_auto_aim_core::PnpConfig config;
+  for (double step : {0.0, -1.0, 1e-20, std::numeric_limits<double>::quiet_NaN()}) {
+    config.yaw_search_step_degrees = step;
+    EXPECT_THROW(PnpSolver({}, {}, {}, {}, {}, config), std::invalid_argument);
+  }
 }

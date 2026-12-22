@@ -571,7 +571,7 @@ double Tracker::armorQuality(const Armor & armor) const
   if (std::isfinite(armor.reprojection_error) && armor.reprojection_error >= 0.0F) {
     return 1.0 / (1.0 + static_cast<double>(armor.reprojection_error));
   }
-  return 1.0;
+  return 0.0;  // No usable PnP quality or reprojection measurement.
 }
 
 double Tracker::armorYaw(const geometry_msgs::msg::Quaternion & q, double reference) const

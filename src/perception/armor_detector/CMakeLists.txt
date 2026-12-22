@@ -29,6 +29,7 @@ set(ARMOR_DETECTOR_SOURCES
   src/detector_node.cpp
   src/number_classifier.cpp
   src/pnp_solver.cpp
+  ../common/pnp_filter.cpp
 )
 
 # TensorRT + CUDA 是可选的。没有 TensorRT 时保留传统 CV 检测器，
@@ -57,6 +58,8 @@ endif()
 ament_auto_add_library(${PROJECT_NAME} SHARED ${ARMOR_DETECTOR_SOURCES})
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${OpenCV_INCLUDE_DIRS})
+target_include_directories(${PROJECT_NAME} PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../common/include>")
+install(DIRECTORY ../common/include/ DESTINATION include)
 target_link_libraries(${PROJECT_NAME} ${OpenCV_LIBS})
 
 if(TENSORRT_ENABLED)
@@ -88,6 +91,9 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 
   find_package(ament_cmake_gtest)
+  ament_add_gtest(test_classic_pnp test/test_classic_pnp.cpp)
+  target_link_libraries(test_classic_pnp ${PROJECT_NAME})
+
   ament_add_gtest(test_node_startup test/test_node_startup.cpp)
   target_link_libraries(test_node_startup ${PROJECT_NAME})
 
