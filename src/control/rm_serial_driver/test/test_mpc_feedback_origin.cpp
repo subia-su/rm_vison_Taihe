@@ -26,6 +26,12 @@ int main()
   try {planner.solve(reference,MpcInitialState{0,0,5.01,0});check(false);} catch (const std::domain_error &) {check(true);}
   try {planner.solve(reference,MpcInitialState{NAN,0,0,0});check(false);} catch (const std::domain_error &) {check(true);}
   planner.reset();
+  // A post-revocation solve must agree with a freshly constructed planner.
+  MpcPlanner cold(100,.01,{},{});
+  const auto resumed=planner.solve(reference,MpcInitialState{});
+  const auto fresh=cold.solve(reference,MpcInitialState{});
+  check(resumed.yaw_acc==fresh.yaw_acc && resumed.pitch_acc==fresh.pitch_acc);
+  planner.reset();
   const double pi=std::acos(-1.0);
   reference.assign(100,AimReference(-pi+.01,0));plan=planner.solve(reference,MpcInitialState{pi-.01,0,0,0});
   check(std::abs(plan.yaw-(pi-.01))<1e-12 && plan.yaw_acc>0);

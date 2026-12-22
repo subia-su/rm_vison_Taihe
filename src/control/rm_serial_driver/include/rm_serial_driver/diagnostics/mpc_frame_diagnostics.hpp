@@ -135,7 +135,9 @@ inline std::string frame_json(const MpcFrameDiagnostics & f)
   s << ",\"reference_carried\":" << (f.reference_carried ? "true" : "false");
   s << ",\"initial_error\":" << json_string(f.initial_error) << ",\"initial_velocity_source\":"
     << json_string(
-         c.feedback_origin ? "5A_host_time_bounded_observer" : "legacy_reference_difference")
+         !c.feedback_origin           ? "legacy_reference_difference"
+         : f.feedback.rates_available ? "5B_measured_rates"
+                                      : "5A_host_time_bounded_observer")
     << ",\"raw_initial_velocity\":[" << json_number(f.raw_initial.yaw_speed) << ','
     << json_number(f.raw_initial.pitch_speed) << ']'
     << ",\"initial_model_limited\":" << (f.initial_model_limited ? "true" : "false")

@@ -2,7 +2,7 @@
 
 RM Vision 是一个 ROS 2 Humble 工作区，用于 RoboMaster 装甲板识别、三维位姿估计、目标跟踪和云台轨迹规划。工作区包含 15 个 ROS 包，提供传统视觉和 YOLO26 两条检测路径。两者共用检测消息、跟踪器和串口接口。
 
-> **当前验证边界**　伪串口测试中，节点已报告 `feedback_transport_stale`，仍有 A6 帧携带 `valid=1`。当前版本应保持离线验证，暂停实车闭环测试。下文的构建与回归命令不连接真实串口。
+> **验证范围**　主机回归和伪串口测试覆盖了反馈失效、撤销、恢复及退出流程。实车闭环尚未验收。下文的构建与回归命令不连接真实串口。
 
 [环境](#环境) · [快速验证](#快速验证) · [完整构建](#完整构建) · [数据流](#数据流) · [无硬件运行](#无硬件运行) · [重构与回归](#重构与回归)
 
@@ -80,6 +80,7 @@ flowchart LR
     M -->|5A / 5B| S["串口接收"]
     S -->|5A 姿态 TF| T
     S --> F["反馈状态与诊断"]
+    F -->|有效性与初始状态| P
 ```
 
 串口节点同时订阅检测和跟踪消息。只发布 `Target` 无法覆盖完整的数据链路。跟踪器还需要图像采集时刻可用的坐标变换。
@@ -146,13 +147,26 @@ ctest --test-dir build/armor_tracker --output-on-failure --no-tests=error \
 ctest --test-dir build/rm_serial_driver --output-on-failure --no-tests=error
 ```
 
-### 已知验证缺口
+### 串口节点与反馈失效回归
 
-串口包的完整 CTest 包含功能测试和代码规范检查。本次重构前的基线为 18/20，失败项是 `cpplint` 和 `clang_format`。
+[串口节点](src/control/rm_serial_driver/src/ros/rm_serial_driver.cpp) 在规划前和写入前检查反馈。估计器尚未就绪、反馈超过 20 ms、目标或检测过期时，节点会在串口可写的情况下发送 `valid=0` 的 A6 撤销帧。物理断线时无法发送，仍需 MCU 执行 40 ms 到期保护。检测门控同时检查采集时间和本机单调时间，重复、乱序、未来和过期的检测不会延长有效期。
 
-- [伪串口测试](tools/test_reference_ros_pty.py) 尚未提供当前检测门控需要的完整输入。基线场景可能收不到有效帧，后续断流恢复场景也会被跳过。
-- [串口节点](src/control/rm_serial_driver/src/ros/rm_serial_driver.cpp) 当前调用 `mpc_->solve(reference)`，诊断中将 `reference_progression` 设为 `false`。历史文档中的参考推进模式不能作为当前运行依据。
-- 伪串口断流时曾出现反馈过期后继续发送有效帧，以及退出超时。回归时应核对实际串口字节和进程退出码，单独记录主机测试、ROS 2 构建与硬件验收结果。
+| 节点参数 `mpc.reference_progression` | 求解初始状态 | 诊断格式 |
+| --- | --- | --- |
+| `false`（默认） | 每轮从新鲜反馈起算 | schema 2 |
+| `true`（需配套 MCU 参考控制固件） | 首帧从反馈起算，后续只继承完整写出的有效参考 | schema 3 |
+
+YOLO26 启动文件通过 `mpc_reference_progression` 传入上述只读参数。`start_mpc_feedback.sh` 默认关闭推进，`start_servo_reference.sh` 显式请求推进。两个入口均会使用硬件。目标切换、撤销、端口重连或超过 TTL 后，规划器清除历史状态。A6 / 5A 的布局、CRC、世界 Pitch 约定和控制权重保持不变。
+
+全量构建后在独立终端执行以下测试。先确认本机 ROS 域 117 无其他节点。测试只打开 Linux 伪终端，使用合成反馈和检测消息，核对实际 A6 字节、恢复首帧和退出码。
+
+```bash
+source tools/setup_local.sh
+ROS_DOMAIN_ID=117 ROS_LOCALHOST_ONLY=1 python3 tools/test_reference_ros_pty.py
+python3 tools/test_mpc_frame_tools.py
+```
+
+[伪串口测试](tools/test_reference_ros_pty.py) 默认将诊断保存在 `logs/reference-ros-pty/artifacts/`。离线回放需要连续的帧序列才能重建 TinyMPC 内部迭代状态，丢帧或从记录中间截取时可能无法逐字节重现。
 
 ## 许可证与第三方资源
 

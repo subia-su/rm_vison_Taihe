@@ -149,11 +149,15 @@ class ReplayTests(unittest.TestCase):
                 source[key]=output[key]
             row=analyzer.inspect(source)
         self.assertTrue(all(f['wire']['valid'] for f in outputs))
-        self.assertAlmostEqual(outputs[1]['plan'][0]-outputs[0]['plan'][0],2.4,places=6)
-        self.assertAlmostEqual(outputs[1]['plan'][2],0.,places=6)
-        self.assertAlmostEqual(outputs[1]['plan'][4],0.,places=6)
+        # Schema 1 uses the numerical midpoint solution, not the ideal reference.
+        self.assertAlmostEqual(outputs[1]['reference'][50][0],2.4,places=9)
+        step=outputs[1]['plan'][0]-outputs[0]['plan'][0]
+        self.assertAlmostEqual(step,2.4,delta=1e-3)
+        self.assertAlmostEqual(outputs[1]['plan'][2],0.,delta=2e-3)
+        self.assertAlmostEqual(outputs[1]['plan'][4],0.,delta=1e-3)
         self.assertEqual(row['yaw_jump'],1)
-        self.assertAlmostEqual(row['max_yaw_step_deg'],math.degrees(2.4),places=4)
+        wire_step=outputs[1]['wire']['state'][0]-outputs[0]['wire']['state'][0]
+        self.assertAlmostEqual(row['max_yaw_step_deg'],math.degrees(wire_step),places=9)
 
     def test_pitch_cannot_wrap_by_two_pi(self):
         bad=copy.deepcopy(self.frames);bad[0]['reference'][0][1]+=2*math.pi

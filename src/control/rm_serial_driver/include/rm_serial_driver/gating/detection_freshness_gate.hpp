@@ -38,6 +38,31 @@ class DetectionFreshnessGate
 public:
   explicit DetectionFreshnessGate(const DetectionFreshnessConfig & config = {}) : config_(config) {}
 
+  // Compare ROS times only with ROS times. Charge transport latency against
+  // the steady-clock lifetime so a paused ROS clock cannot keep a frame live.
+  void observeStamped(
+    bool matching, std::int64_t stamp_ns, std::int64_t ros_ns, std::uint64_t steady_ns)
+  {
+    if (stamp_ns <= 0 || stamp_ns > ros_ns || stamp_ns <= last_stamp_ns_) {
+      return;
+    }
+    const auto age = static_cast<std::uint64_t>(ros_ns - stamp_ns);
+    if (age > config_.timeout_ns || age > steady_ns) {
+      return;
+    }
+    last_stamp_ns_ = stamp_ns;
+    observe(matching, steady_ns - age);
+    if (matching) {
+      positive_stamp_ns_ = stamp_ns;
+    }
+  }
+
+  bool readyStamped(std::uint64_t steady_ns, std::int64_t ros_ns) const
+  {
+    return ready(steady_ns) && positive_stamp_ns_ > 0 && ros_ns >= positive_stamp_ns_ &&
+           static_cast<std::uint64_t>(ros_ns - positive_stamp_ns_) <= config_.timeout_ns;
+  }
+
   void observe(bool matching_detection, std::uint64_t now_ns)
   {
     if (!matching_detection) {
@@ -79,6 +104,7 @@ public:
 
   void reset()
   {
+    last_stamp_ns_ = positive_stamp_ns_ = 0;
     seen_ = false;
     latched_ready_ = false;
     last_positive_ns_ = 0;
@@ -87,6 +113,7 @@ public:
 
 private:
   DetectionFreshnessConfig config_;
+  std::int64_t last_stamp_ns_ = 0, positive_stamp_ns_ = 0;
   bool seen_ = false;
   bool latched_ready_ = false;
   std::uint64_t last_positive_ns_ = 0;

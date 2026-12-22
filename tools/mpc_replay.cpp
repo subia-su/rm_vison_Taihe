@@ -1,4 +1,6 @@
 // Offline only: production geometry, solver, A6 policy and packer; no ROS/USB.
+#include <array>
+#include <memory>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -16,6 +18,9 @@ int main(int argc,char ** argv)
   FeedbackStateEstimator estimator;
   MpcControlHistory history;
   std::uint64_t last_feedback=0,last_origin=0;
+  std::unique_ptr<MpcPlanner> stream_planner;
+  std::array<double,11> previous_config{};
+  std::uint64_t previous_id=0;
   std::string line;
   while (std::getline(std::cin,line)) {
     try {
@@ -80,7 +85,23 @@ int main(int argc,char ** argv)
       }
       f.reason="no_tracking_target";
       validate_world_policy(f.policy,"world");
-      MpcPlanner planner(f.config.horizon,f.config.dt,f.policy.limits,f.weights,f.policy.ttl_ms*.001);
+      // Sequential feedback frames carry TinyMPC's duals as well as the
+      // recorded acceleration. Legacy schema-1 frames are independent.
+      const auto & l=f.policy.limits;
+      const auto & w=f.weights;
+      const std::array<double,11> config{
+        double(f.config.horizon),f.config.dt,l.yaw_speed,l.pitch_speed,l.yaw_acc,l.pitch_acc,
+        w.angle,w.speed,w.acceleration,w.acceleration_delta,double(f.policy.ttl_ms)};
+      if (!stream_planner || config!=previous_config) {
+        stream_planner=std::make_unique<MpcPlanner>(
+          f.config.horizon,f.config.dt,l,w,f.policy.ttl_ms*.001);
+        previous_config=config;
+      }
+      auto & planner=*stream_planner;
+      if (!f.config.feedback_origin || !f.previous_control.valid || f.frame_id!=previous_id+1) {
+        planner.reset();
+      }
+      previous_id=f.frame_id;
       planner.restore_control_history(f.previous_control);
       try {
         if (f.tracking && (f.target.armors_num==2 || f.target.armors_num==3 || f.target.armors_num==4)) {

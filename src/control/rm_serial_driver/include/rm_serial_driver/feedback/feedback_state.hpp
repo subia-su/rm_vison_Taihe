@@ -71,23 +71,24 @@ public:
     ready_ = true;
     direct_rates_ = true;
   }
-  MpcInitialState at(std::uint64_t now_ns)
+  void require_fresh(std::uint64_t now_ns) const
   {
     if (!ready_) {
       throw std::domain_error("feedback_velocity_warmup");
     }
+    const auto last = direct_rates_ ? output_ns_ : samples_.back().ns;
+    if (now_ns < last || now_ns - last > 20000000ULL) {
+      throw std::domain_error("feedback_transport_stale");
+    }
+  }
+  MpcInitialState at(std::uint64_t now_ns)
+  {
+    require_fresh(now_ns);
     if (direct_rates_) {
-      if (now_ns < output_ns_ || now_ns - output_ns_ > 20000000ULL) {
-        throw std::domain_error("feedback_transport_stale");
-      }
       const double dt = double(now_ns - output_ns_) * 1e-9;
       return {
         std::remainder(output_.yaw + output_.yaw_speed * dt, 2.0 * std::acos(-1.0)),
         output_.pitch + output_.pitch_speed * dt, output_.yaw_speed, output_.pitch_speed};
-    }
-    const auto last = samples_.back().ns;
-    if (now_ns < last || now_ns - last > 20000000ULL) {
-      throw std::domain_error("feedback_transport_stale");
     }
     double mt = 0, my = 0, mp = 0;
     for (const auto & s : samples_) {

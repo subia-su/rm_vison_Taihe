@@ -61,6 +61,7 @@ private:
   void receiveDetections(auto_aim_interfaces::msg::Armors::SharedPtr msg);
 
   void planningLoop();
+  void resetPlan();
 
   void sendData(auto_aim_interfaces::msg::Target::SharedPtr msg);
 
@@ -78,8 +79,7 @@ private:
 
   // Param client to set detect_colr
   using ResultFuturePtr = std::shared_future<std::vector<rcl_interfaces::msg::SetParametersResult>>;
-  bool initial_set_param_ = false;
-  uint8_t previous_receive_color_ = 0;
+  std::atomic<int> confirmed_color_{-1};
   rclcpp::AsyncParametersClient::SharedPtr detector_param_client_;
   ResultFuturePtr set_param_future_;
 
@@ -124,12 +124,14 @@ private:
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
 
   std::thread receive_thread_;
-  std::mutex reopen_mutex_;
+  // One lock protects the descriptor, its generation and feedback estimator.
+  std::mutex port_mutex_;
   std::atomic_bool shutting_down_{false};
   std::atomic<std::uint64_t> port_revision_{0};
-  std::mutex feedback_mutex_;
   FeedbackObservation feedback_observation_;
   FeedbackStateEstimator feedback_state_;
+  ReferenceState reference_state_;
+  bool reference_progression_ = false;
   bool los_hold_tracked_armor_ = false;
   std::uint64_t reference_port_revision_ = 0;
   bool mpc_frame_enabled_ = false;

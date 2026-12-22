@@ -24,4 +24,4 @@ if not Path(port).exists():
     raise SystemExit(f"Cloud gimbal USB device missing: {port}. Keep S; reconnect the C-board USB to this vision computer before retrying.")
 PY_CHECK
 exec ros2 launch rm_vision_bringup yolo26_cpu_bringup.launch.py \
-  aim_reference_mode:=line_of_sight mpc_frame_diagnostics:=true "$@"
+  aim_reference_mode:=line_of_sight mpc_reference_progression:=false mpc_frame_diagnostics:=true "$@"

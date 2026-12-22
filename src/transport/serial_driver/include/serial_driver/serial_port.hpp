@@ -159,6 +159,15 @@ public:
   /// \brief Function to open the serial port as-configured
   void open();
 
+#if defined(__unix__)
+  /// Dedicated POSIX polling mode. Serialize all access and do not mix with async I/O.
+  void open_nonblocking();
+  /// Returns zero if there are no bytes yet. EOF and other errors throw.
+  size_t try_receive(std::vector<uint8_t> & buff);
+  /// Never queue a stale command if the device is backpressured.
+  size_t try_send(const std::vector<uint8_t> & buff);
+#endif
+
   /// \brief Function to close the serial port as-configured
   void close();
 
@@ -171,7 +180,7 @@ public:
   /// \returns The number of bytes sent
   size_t send(const std::vector<uint8_t> & buff);
 
-  /// \brief Bocking receive operation
+  /// \brief Blocking receive operation
   /// \param[out] buff A buffer to be populated with the read data
   /// \returns The number of bytes read
   size_t receive(std::vector<uint8_t> & buff);

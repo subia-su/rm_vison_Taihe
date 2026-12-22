@@ -49,6 +49,7 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
                                         .count());
   reference_mode_ = parse_reference_mode(
     declare_parameter<std::string>("aim.reference_mode", "ballistic", startup_only));
+  reference_progression_ = declare_parameter("mpc.reference_progression", false, startup_only);
   los_hold_tracked_armor_ = declare_parameter("aim.los_hold_tracked_armor", false, startup_only);
   if (los_hold_tracked_armor_ && reference_mode_ != AimReferenceMode::LineOfSight) {
     throw std::invalid_argument("aim.los_hold_tracked_armor requires line_of_sight mode");
@@ -229,8 +230,10 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   mpc_ = std::make_unique<MpcPlanner>(
     mpc_horizon_, mpc_dt_, limits, weights, trajectory_policy_.ttl_ms * 0.001);
   feedback_state_ = FeedbackStateEstimator(limits);
+  reference_state_ = ReferenceState(limits, trajectory_policy_.ttl_ms * 1000000ULL);
   RCLCPP_INFO(
-    get_logger(), "Planning mode: Tongji target-trajectory at %.1f Hz",
+    get_logger(), "Planning from %s at %.1f Hz",
+    reference_progression_ ? "continuous reference with feedback gate" : "measured feedback",
     1000.0 / planning_period_ms_);
   RCLCPP_INFO(
     get_logger(), "Aim reference mode: %s (MPC settings apply at startup)",
@@ -289,13 +292,12 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   try {
     serial_driver_->init_port(device_name_, *device_config_);
     if (!serial_driver_->port()->is_open()) {
-      serial_driver_->port()->open();
-      receive_thread_ = std::thread(&RMSerialDriver::receiveData, this);
+      serial_driver_->port()->open_nonblocking();
     }
   } catch (const std::exception & ex) {
     RCLCPP_ERROR(
       get_logger(), "Error creating serial port: %s - %s", device_name_.c_str(), ex.what());
-    throw ex;
+    throw;
   }
 
   aiming_point_.header.frame_id = "odom";
@@ -319,21 +321,19 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   planning_timer_ = this->create_wall_timer(
     std::chrono::duration<double, std::milli>(planning_period_ms_),
     std::bind(&RMSerialDriver::planningLoop, this));
+
+  // Start the worker only after every ROS entity and marker is ready.
+  receive_thread_ = std::thread(&RMSerialDriver::receiveData, this);
 }
 
 RMSerialDriver::~RMSerialDriver()
 {
   shutting_down_.store(true, std::memory_order_release);
-  {
-    std::lock_guard<std::mutex> reconnect_lock(reopen_mutex_);
-    // Closing the port releases receive() so the worker can observe shutdown.
-    if (serial_driver_->port()->is_open()) {
-      serial_driver_->port()->close();
-    }
-  }
-
   if (receive_thread_.joinable()) {
     receive_thread_.join();
+  }
+  if (serial_driver_->port()->is_open()) {
+    serial_driver_->port()->close();
   }
 
   if (owned_ctx_) {
@@ -347,22 +347,35 @@ void RMSerialDriver::receiveData()
   ReceivePacketParser parser;
   ExtendedReceivePacketParser extended_parser;
 
-  while (rclcpp::ok()) {
-    const auto observed_revision = port_revision_.load(std::memory_order_acquire);
+  std::uint64_t parser_revision = 0;
+  while (rclcpp::ok() && !shutting_down_.load()) {
+    std::unique_lock<std::mutex> port_lock(port_mutex_);
+    const auto observed_revision = port_revision_.load();
+    if (parser_revision != observed_revision) {
+      parser.reset();
+      extended_parser.reset();
+      parser_revision = observed_revision;
+    }
     try {
-      // read_some may return a fragment, one packet, or several packets.
-      const auto received = serial_driver_->port()->receive(data);
+      const auto received = serial_driver_->port()->try_receive(data);
+      if (!received) {
+        port_lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        continue;
+      }
       for (std::size_t i = 0; i < received; ++i) {
         ExtendedReceivePacket extended{};
         if (extended_parser.push(data[i], extended)) {
           const double yaw_rate = from_fixed16(extended.yaw_rate);
           const double pitch_rate = from_fixed16(extended.pitch_rate);
           const double roll_rate = from_fixed16(extended.roll_rate);
-          std::lock_guard<std::mutex> lock(feedback_mutex_);
           const auto now_ns =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          std::chrono::steady_clock::now().time_since_epoch())
                                          .count());
+          feedback_observation_.available = true;
+          feedback_observation_.received_steady_ns = now_ns;
+          ++feedback_observation_.counter;
           feedback_observation_.roll = from_fixed16(extended.roll);
           feedback_observation_.pitch = from_fixed16(extended.pitch);
           feedback_observation_.yaw = from_fixed16(extended.yaw);
@@ -383,24 +396,21 @@ void RMSerialDriver::receiveData()
         }
         ReceivePacket packet{};
         if (parser.push(data[i], packet)) {
-          {
-            std::lock_guard<std::mutex> lock(feedback_mutex_);
-            feedback_observation_.available = true;
-            feedback_observation_.received_steady_ns =
-              std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count();
-            ++feedback_observation_.counter;
-            feedback_observation_.roll = from_fixed16(packet.roll);
-            feedback_observation_.pitch = from_fixed16(packet.pitch);
-            feedback_observation_.yaw = from_fixed16(packet.yaw);
-            feedback_state_.add(
-              feedback_observation_.received_steady_ns, feedback_observation_.yaw,
-              feedback_observation_.pitch);
-          }
-          if (!initial_set_param_ || packet.detect_color != previous_receive_color_) {
+          feedback_observation_.available = true;
+          feedback_observation_.rates_available = false;
+          feedback_observation_.received_steady_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now().time_since_epoch())
+              .count();
+          ++feedback_observation_.counter;
+          feedback_observation_.roll = from_fixed16(packet.roll);
+          feedback_observation_.pitch = from_fixed16(packet.pitch);
+          feedback_observation_.yaw = from_fixed16(packet.yaw);
+          feedback_state_.add(
+            feedback_observation_.received_steady_ns, feedback_observation_.yaw,
+            feedback_observation_.pitch);
+          if (confirmed_color_.load() != packet.detect_color) {
             setParam(rclcpp::Parameter("detect_color", packet.detect_color));
-            previous_receive_color_ = packet.detect_color;
           }
 
           if (packet.reset_tracker) {
@@ -431,10 +441,13 @@ void RMSerialDriver::receiveData()
         parser.crc_errors(), extended_parser.frames(), extended_parser.crc_errors());
     } catch (const std::exception & ex) {
       RCLCPP_ERROR_THROTTLE(
-        get_logger(), *get_clock(), 20, "Error while receiving data: %s", ex.what());
-      parser.reset();
-      extended_parser.reset();
+        get_logger(), *get_clock(), 1000, "Error while receiving data: %s", ex.what());
+      port_lock.unlock();
+      if (!rclcpp::ok() || shutting_down_.load()) {
+        break;
+      }
       reopenPort(observed_revision);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
   }
 }
@@ -482,11 +495,14 @@ void RMSerialDriver::receiveTarget(auto_aim_interfaces::msg::Target::SharedPtr m
     const bool was_tracking = latest_target_ && latest_target_->tracking;
     const std::string previous_id = latest_target_ ? latest_target_->id : std::string{};
     const int previous_armors = latest_target_ ? latest_target_->armors_num : 0;
-    reset_detection_gate = msg->tracking && (!was_tracking || previous_id != msg->id);
+    reset_detection_gate =
+      msg->tracking && (!was_tracking || previous_id != msg->id ||
+                        previous_armors != msg->armors_num || holdover.reset_continuity);
     if (
       !msg->tracking || previous_id != msg->id || previous_armors != msg->armors_num ||
       holdover.reset_continuity) {
       locked_armor_ = -1;
+      resetPlan();
     }
     latest_target_ = std::move(msg);
   }
@@ -522,7 +538,18 @@ void RMSerialDriver::receiveDetections(auto_aim_interfaces::msg::Armors::SharedP
                                  std::chrono::steady_clock::now().time_since_epoch())
                                  .count());
   std::lock_guard<std::mutex> lock(detection_mutex_);
-  detection_gate_->observe(matching_detection, now_ns);
+  if (msg->header.stamp.sec >= 0 && msg->header.stamp.nanosec < 1000000000U) {
+    detection_gate_->observeStamped(
+      matching_detection, rclcpp::Time(msg->header.stamp).nanoseconds(), this->now().nanoseconds(),
+      now_ns);
+  }
+}
+
+void RMSerialDriver::resetPlan()
+{
+  mpc_->reset();
+  reference_state_.reset();
+  aim_reference_guard_->reset();
 }
 
 void RMSerialDriver::planningLoop()
@@ -543,20 +570,20 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
   try {
     auto reference_origin = std::chrono::steady_clock::now();
     MpcFrameDiagnostics frame;
-    frame.reference_progression = false;
+    frame.reference_progression = reference_progression_;
     if (reference_port_revision_ != observed_revision) {
-      mpc_->reset();
+      resetPlan();
       reference_port_revision_ = observed_revision;
     }
     frame.target = {msg->position.x, msg->position.y, msg->position.z, msg->velocity.x,
                     msg->velocity.y, msg->velocity.z, msg->yaw,        msg->v_yaw,
                     msg->radius_1,   msg->radius_2,   msg->dz,         msg->armors_num};
     frame.config = {mpc_horizon_, mpc_dt_, system_delay_, bullet_speed_, gravity_, reference_mode_};
-    frame.config.feedback_origin = los_hold_tracked_armor_;
+    frame.config.feedback_origin = true;
     frame.config.los_hold_tracked_armor = los_hold_tracked_armor_;
     frame.config.locked_armor = locked_armor_;
     {
-      std::lock_guard<std::mutex> lock(feedback_mutex_);
+      std::lock_guard<std::mutex> lock(port_mutex_);
       reference_origin = std::chrono::steady_clock::now();
       const auto ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(reference_origin.time_since_epoch())
@@ -578,7 +605,7 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
       last_plan_origin_ns_ &&
       origin_ns - last_plan_origin_ns_ >
         static_cast<std::uint64_t>(trajectory_policy_.ttl_ms) * 1000000ULL) {
-      mpc_->reset();
+      resetPlan();
     }
     last_plan_origin_ns_ = origin_ns;
     frame.previous_control = mpc_->control_history();
@@ -604,27 +631,21 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
     const double message_age = (this->now() - msg->header.stamp).seconds();
     try {
       if (msg->tracking && (msg->armors_num == 2 || msg->armors_num == 3 || msg->armors_num == 4)) {
+        if (!frame.initial_ready) {
+          throw std::domain_error(frame.initial_error);
+        }
         const auto detection_now_ns =
           static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                        std::chrono::steady_clock::now().time_since_epoch())
                                        .count());
-        bool detection_ready = false;
-        std::size_t detection_frames = 0;
-        std::uint64_t detection_age_ns = 0;
         {
           std::lock_guard<std::mutex> lock(detection_mutex_);
-          detection_ready = detection_gate_->ready(detection_now_ns);
-          detection_frames = detection_gate_->consecutive_frames();
-          detection_age_ns = detection_gate_->age_ns(detection_now_ns);
-        }
-        if (!detection_ready) {
-          if (detection_age_ns > static_cast<std::uint64_t>(detection_timeout_ms_ * 1'000'000.0)) {
-            throw std::domain_error("detection_stale");
+          if (!detection_gate_->readyStamped(detection_now_ns, this->now().nanoseconds())) {
+            const auto timeout = static_cast<std::uint64_t>(detection_timeout_ms_ * 1'000'000.0);
+            throw std::domain_error(
+              detection_gate_->age_ns(detection_now_ns) > timeout ? "detection_stale"
+                                                                  : "detection_reacquiring");
           }
-          if (detection_frames < detection_required_frames_) {
-            throw std::domain_error("detection_reacquiring");
-          }
-          throw std::domain_error("detection_reacquiring");
         }
         const auto age_error = target_age_error(message_age, trajectory_policy_);
         if (!age_error.empty()) {
@@ -651,10 +672,11 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
         }
         reference_yaw = reference.at(center).yaw;
         reference_pitch = reference.at(center).pitch;
-        frame.reference_initial = {reference.front().yaw, reference.front().pitch, 0.0, 0.0};
+        frame.reference_initial =
+          reference_progression_ ? reference_state_.seed(origin_ns, frame.initial) : frame.initial;
         frame.reference_initial_ready = true;
-        frame.reference_carried = false;
-        const PlannedState plan = mpc_->solve(reference);
+        frame.reference_carried = reference_progression_ && reference_state_.carried();
+        const PlannedState plan = mpc_->solve(reference, frame.reference_initial);
         if (mpc_frame_enabled_) {
           frame.plan = plan;
           frame.plan_ready = true;
@@ -670,7 +692,7 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
                            ? "ok_tongji_line_of_sight_trajectory"
                            : "ok_tongji_target_trajectory";
       } else {
-        mpc_->reset();
+        resetPlan();
         if (msg->tracking) {
           planner_status = "invalid_armor_count";
         }
@@ -678,14 +700,54 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
     } catch (const std::logic_error & ex) {
       // Always send a newer valid=0 to revoke the MCU's previous reference.
       revoke_trajectory(command);
-      mpc_->reset();
+      resetPlan();
       planner_status = ex.what();
     } catch (const std::exception & ex) {
       // A planning failure is not a serial-port failure. Revoke the previous
       // trajectory without closing/reopening the USB device.
       revoke_trajectory(command);
-      mpc_->reset();
+      resetPlan();
       planner_status = ex.what();
+    }
+    // Port generation and feedback are stable through the nonblocking write.
+    // Never carry a solution across a reconnect or commit a partially written frame.
+    std::unique_lock<std::mutex> port_lock(port_mutex_);
+    if (
+      observed_revision != port_revision_.load() || !serial_driver_->port()->is_open() ||
+      shutting_down_.load() || !rclcpp::ok()) {
+      resetPlan();
+      return;
+    }
+    ReferenceState pending = reference_state_;
+    if (command.valid) {
+      try {
+        const auto now_ns =
+          static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count());
+        feedback_state_.require_fresh(now_ns);
+        const auto now = this->now();
+        {
+          std::lock_guard<std::mutex> lock(detection_mutex_);
+          if (!detection_gate_->readyStamped(now_ns, now.nanoseconds())) {
+            throw std::domain_error("detection_stale");
+          }
+        }
+        const auto age_error =
+          target_age_error((now - msg->header.stamp).seconds(), trajectory_policy_);
+        if (!age_error.empty()) {
+          throw std::domain_error(age_error);
+        }
+        if (reference_progression_) {
+          pending.commit(
+            origin_ns, {command.yaw, command.pitch, command.yaw_speed, command.pitch_speed,
+                        command.yaw_acc, command.pitch_acc});
+        }
+      } catch (const std::domain_error & ex) {
+        revoke_trajectory(command);
+        planner_status = ex.what();
+        resetPlan();
+      }
     }
     const double elapsed_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reference_origin)
@@ -693,14 +755,18 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
     const auto contract_error = finalize_world_trajectory(command, trajectory_policy_, elapsed_ms);
     if (!contract_error.empty()) {
       planner_status = contract_error;
-      mpc_->reset();
+      resetPlan();
     }
     const auto packed = pack_trajectory(command);
     const std::vector<uint8_t> data(packed.begin(), packed.end());
 
     sendPacketFully(data, [this](const std::vector<uint8_t> & remaining) {
-      return serial_driver_->port()->send(remaining);
+      return serial_driver_->port()->try_send(remaining);
     });
+    port_lock.unlock();
+    if (command.valid && reference_progression_) {
+      reference_state_ = pending;
+    }
 
     std_msgs::msg::Float64MultiArray trajectory_debug;
     trajectory_debug.data = {
@@ -748,12 +814,12 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
       }
     }
   } catch (const std::logic_error & ex) {
-    mpc_->reset();
+    resetPlan();
     // Errors outside planning/contract validation still leave MCU expiry active.
     RCLCPP_ERROR_THROTTLE(
       get_logger(), *get_clock(), 1000, "Rejected target packet: %s", ex.what());
   } catch (const std::exception & ex) {
-    mpc_->reset();
+    resetPlan();
     RCLCPP_ERROR(get_logger(), "Error while sending data: %s", ex.what());
     reopenPort(observed_revision);
   }
@@ -774,14 +840,14 @@ void RMSerialDriver::getParams()
     device_name_ = declare_parameter<std::string>("device_name", "");
   } catch (rclcpp::ParameterTypeException & ex) {
     RCLCPP_ERROR(get_logger(), "The device name provided was invalid");
-    throw ex;
+    throw;
   }
 
   try {
     baud_rate = declare_parameter<int>("baud_rate", 0);
   } catch (rclcpp::ParameterTypeException & ex) {
     RCLCPP_ERROR(get_logger(), "The baud_rate provided was invalid");
-    throw ex;
+    throw;
   }
 
   try {
@@ -799,7 +865,7 @@ void RMSerialDriver::getParams()
     }
   } catch (rclcpp::ParameterTypeException & ex) {
     RCLCPP_ERROR(get_logger(), "The flow_control provided was invalid");
-    throw ex;
+    throw;
   }
 
   try {
@@ -816,7 +882,7 @@ void RMSerialDriver::getParams()
     }
   } catch (rclcpp::ParameterTypeException & ex) {
     RCLCPP_ERROR(get_logger(), "The parity provided was invalid");
-    throw ex;
+    throw;
   }
 
   try {
@@ -833,7 +899,7 @@ void RMSerialDriver::getParams()
     }
   } catch (rclcpp::ParameterTypeException & ex) {
     RCLCPP_ERROR(get_logger(), "The stop_bits provided was invalid");
-    throw ex;
+    throw;
   }
 
   device_config_ =
@@ -842,39 +908,34 @@ void RMSerialDriver::getParams()
 
 void RMSerialDriver::reopenPort(std::uint64_t observed_revision)
 {
-  {
-    std::lock_guard<std::mutex> lock(feedback_mutex_);
-    feedback_state_.clear();
-    feedback_observation_.available = false;
-  }
-  std::unique_lock<std::mutex> reconnect_lock(reopen_mutex_);
-  if (
-    shutting_down_.load(std::memory_order_acquire) ||
-    port_revision_.load(std::memory_order_acquire) != observed_revision) {
+  std::lock_guard<std::mutex> port_lock(port_mutex_);
+  if (shutting_down_.load() || !rclcpp::ok() || observed_revision != port_revision_.load()) {
     return;
   }
-
-  while (rclcpp::ok() && !shutting_down_.load(std::memory_order_acquire)) {
-    RCLCPP_WARN(get_logger(), "Attempting to reopen port");
-    try {
-      if (serial_driver_->port()->is_open()) {
-        serial_driver_->port()->close();
-      }
-      serial_driver_->port()->open();
-      port_revision_.fetch_add(1, std::memory_order_release);
-      RCLCPP_INFO(get_logger(), "Successfully reopened port");
-      return;
-    } catch (const std::exception & ex) {
-      RCLCPP_ERROR(get_logger(), "Error while reopening port: %s", ex.what());
+  ++port_revision_;
+  feedback_state_.clear();
+  feedback_observation_ = {};
+  auto port = serial_driver_->port();
+  if (port->is_open()) {
+    port->close();
+  }
+  // Retry from the receive loop. Never sleep inside an executor callback or
+  // hold a reconnect lock across an unbounded retry loop.
+  try {
+    port->open_nonblocking();
+    RCLCPP_INFO(get_logger(), "Successfully reopened port");
+  } catch (const std::exception & ex) {
+    if (port->is_open()) {
+      port->close();
     }
-    rclcpp::sleep_for(std::chrono::seconds(1));
+    RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 1000, "Reopen failed: %s", ex.what());
   }
 }
 
 void RMSerialDriver::setParam(const rclcpp::Parameter & param)
 {
   if (!detector_param_client_->service_is_ready()) {
-    RCLCPP_WARN(get_logger(), "Service not ready, skipping parameter set");
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "Detector parameter service not ready");
     return;
   }
 
@@ -891,7 +952,7 @@ void RMSerialDriver::setParam(const rclcpp::Parameter & param)
           }
         }
         RCLCPP_INFO(get_logger(), "Successfully set detect_color to %ld!", param.as_int());
-        initial_set_param_ = true;
+        confirmed_color_.store(static_cast<int>(param.as_int()));
       });
   }
 }

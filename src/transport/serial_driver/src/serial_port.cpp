@@ -14,6 +14,13 @@
 
 #include "serial_driver/serial_port.hpp"
 
+#if defined(__unix__)
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <system_error>
+#endif
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -150,6 +157,39 @@ void SerialPort::open()
   m_serial_port.set_option(spb::parity(m_port_config.get_parity_asio()));
   m_serial_port.set_option(spb::stop_bits(m_port_config.get_stop_bits_asio()));
 }
+
+#if defined(__unix__)
+void SerialPort::open_nonblocking()
+{
+  open();
+  const int fd = m_serial_port.native_handle();
+  const int flags = ::fcntl(fd, F_GETFL);
+  if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    throw std::system_error(errno, std::generic_category(), "serial O_NONBLOCK");
+  }
+}
+
+size_t SerialPort::try_receive(std::vector<uint8_t> & buff)
+{
+  const auto n = ::read(m_serial_port.native_handle(), buff.data(), buff.size());
+  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+    return 0;
+  }
+  if (n <= 0) {
+    throw std::system_error(n == 0 ? EIO : errno, std::generic_category(), "serial read");
+  }
+  return static_cast<size_t>(n);
+}
+
+size_t SerialPort::try_send(const std::vector<uint8_t> & buff)
+{
+  const auto n = ::write(m_serial_port.native_handle(), buff.data(), buff.size());
+  if (n < 0) {
+    throw std::system_error(errno, std::generic_category(), "serial write");
+  }
+  return static_cast<size_t>(n);
+}
+#endif
 
 void SerialPort::close()
 {

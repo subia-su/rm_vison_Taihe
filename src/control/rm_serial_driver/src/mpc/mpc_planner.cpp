@@ -49,6 +49,19 @@ struct AxisSolver
 
   ~AxisSolver() { release(solver); }
 
+  void clear_warm_start()
+  {
+    // The box-constrained ADMM solver retains slack and dual iterates across calls.
+    // Reset them at a discontinuity without reallocating the factorization.
+    auto & w = *solver->work;
+    w.v.setZero();
+    w.vnew.setZero();
+    w.z.setZero();
+    w.znew.setZero();
+    w.g.setZero();
+    w.y.setZero();
+  }
+
   void setup(
     std::size_t horizon, double dt, double speed_max, double acceleration_max,
     const MpcWeights & weights)
@@ -243,6 +256,8 @@ void MpcPlanner::restore_control_history(MpcControlHistory history)
 
 void MpcPlanner::reset()
 {
+  impl_->yaw.clear_warm_start();
+  impl_->pitch.clear_warm_start();
   have_previous_control_ = false;
   previous_yaw_acc_ = previous_pitch_acc_ = 0.0;
 }

@@ -14,7 +14,7 @@ source /opt/ros/humble/setup.bash
 source "$root/install/setup.bash"
 set -u
 cd "$root"
-echo "PAIRED CANDIDATE: reference progression ON, held tracked-armor LOS; keep S until direction is verified."
+echo "Requires paired MCU firmware. Requesting reference progression, held tracked-armor LOS; keep S until direction is verified."
 exec ros2 launch rm_vision_bringup yolo26_cpu_bringup.launch.py \
   aim_reference_mode:=line_of_sight mpc_frame_diagnostics:=true \
-  los_hold_tracked_armor:=true "$@"
+  los_hold_tracked_armor:=true mpc_reference_progression:=true "$@"

@@ -45,5 +45,20 @@ int main()
   assert(!rm_serial_driver::detectionQualityAccepted(0.005F, 2.0F, 0.01));
   assert(rm_serial_driver::detectionQualityAccepted(0.0F, -1.0F, 0.01));
   assert(!rm_serial_driver::detectionQualityAccepted(0.0F, 2.0F, 0.01));
+  gate.reset();
+  gate.observeStamped(true, 0, 200, 500);
+  gate.observeStamped(true, 99, 200, 500);
+  gate.observeStamped(true, 201, 200, 500);
+  assert(gate.consecutive_frames() == 0);
+  gate.observeStamped(true, 150, 200, 500);
+  gate.observeStamped(true, 150, 210, 510);
+  gate.observeStamped(true, 149, 215, 515);
+  assert(gate.consecutive_frames() == 1);
+  gate.observeStamped(true, 170, 220, 520);
+  gate.observeStamped(true, 190, 240, 540);
+  assert(gate.readyStamped(590, 290));
+  assert(!gate.readyStamped(591, 240));
+  assert(!gate.readyStamped(540, 291));
+  assert(!gate.readyStamped(540, 189));
   std::cout << "Detection freshness gate: stale/reacquire/clock-wrap-safe PASS\n";
 }

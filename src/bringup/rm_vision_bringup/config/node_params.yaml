@@ -24,6 +24,7 @@
     # Use line_of_sight for non-firing tracking tests; the normal default is unchanged.
     aim.reference_mode: ballistic
     mpc.planning_period_ms: 10.0
+    mpc.reference_progression: false  # Enable only with matching MCU reference governor.
     mpc.horizon: 100
     mpc.dt: 0.01
     mpc.yaw_speed_limit: 5.0
